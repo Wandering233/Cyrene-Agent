@@ -45,6 +45,7 @@ jobs:
         with:
           name: linux-release-preview-${{ github.sha }}
           if-no-files-found: error
+          retention-days: 7
           path: |
             release/Cyrene-*.AppImage
             release/cyrene-agent-*.tar.gz

@@ -113,5 +113,6 @@ test("Linux 发布工作流在分支手动运行时不创建 release", async () 
   assert.match(electron.run, /pnpm rebuild electron/);
   assert.match(electron.run, /pnpm exec electron --no-sandbox --version/);
   assert.equal(upload.uses, "actions/upload-artifact@v7");
+  assert.equal(upload.with["retention-days"], 7);
   assert.equal(release.uses, "softprops/action-gh-release@v2");
 });
