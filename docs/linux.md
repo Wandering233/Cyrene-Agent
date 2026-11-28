@@ -207,13 +207,22 @@ pnpm run verify:linux-appimage-update
 pnpm run verify:linux-window-behavior
 ```
 
-12 项文件和进程测试覆盖成功、退出或超时、取消、并发、篡改、中断恢复、配套版本变化和符号链接。主机上的 Electron 本地 feed 回归也通过了 1.3.7→1.3.8 模拟升级、启动退出、宿主不配套和错误 sha512 四种场景。该回归用的是专用可执行文件；两版完整 AppImage 的启动和用户数据兼容仍待验证（UPD-05）。
+12 项文件和进程测试覆盖成功、退出或超时、取消、并发、篡改、中断恢复、配套版本变化和符号链接。`verify:linux-appimage-update` 用专用可执行载荷验证升级成功、启动退出、宿主不配套和 SHA-512 错误。
 
-2026-11-28 在当前主机的 Codex 会话运行 `./release/Cyrene-1.3.7.AppImage --appimage-mount`，挂载助手返回 `Operation not permitted`。会话启用了 `NoNewPrivs`，需要在允许 FUSE 挂载的主机终端复验。
+2026-11-28 在主机 Hyprland 上完成两版整包测试。Codex 进程直接挂载返回 `Operation not permitted`；改用登录用户的临时 systemd 服务后，两版均通过原生 FUSE 启动。测试进程使用独立的 XDG 目录和 `APPIMAGELAUNCHER_DISABLE=1`，沿用主机 Wayland 会话。
+
+两包取自提交 `4511ab6a`，使用相同的 Electron 和宿主 0.1.5。复验时先运行 `pnpm run build` 和 `pnpm run build:overlay-host`，再用临时配置执行 `pnpm exec electron-builder --linux AppImage --x64 --publish never --config <测试配置>`。配置将 `publish` 和 `linux.publish` 设为指向 `127.0.0.1` 的 generic 更新源，分别用 `extraMetadata.version` 设置 1.3.7 和 1.3.8。用候选包和它生成的 `latest-linux.yml` 提供本地更新。
+
+- 升级：应用检查、下载并安装 1.3.8。重启保留自定义文件名和 `--autostart`；应用校验两个宿主后写入健康标记。`result.json` 为 `healthy`，当前包与 1.3.8、`previous.AppImage` 与 1.3.7 的 SHA-512 分别一致。再次启动 1.3.8，能读回旧版保存的界面设置与测试会话。
+- 回滚：在另一份临时用户目录中，在健康确认前停止更新 worker 启动的候选包进程组。`result.json` 为 `rolled_back`；固定路径恢复 1.3.7，SHA-512 与旧包一致。旧版自动重新挂载并启动，再次打开仍能读回测试设置和会话。
+
+这次验证覆盖同一份应用代码的整包替换和数据读回。跨正式发行版的用户数据迁移，以及随发行版变更 Electron 或宿主后的兼容性，仍归 UPD-05。
 
 ## Quickshell 崩溃记录
 
 ### 确认次数和时间
+
+2026-11-28 的 AppImage 验收前后，主机 Caelestia 的 Quickshell 进程未重启；该时段未查到新增 Quickshell core 或崩溃报告。
 
 2026-11-17 13:59—14:03（Asia/Shanghai）只读检查了 `coredumpctl`、systemd journal、QS runtime 日志和本地 crash report。自原会话开始 **2026-11-15 23:50** 起，共找到 **26 次 `/usr/bin/quickshell` 的 SIGSEGV**：11 月 16 日 8 次，11 月 17 日 18 次。其中 17 次集中于 11 月 17 日 02:01—03:07 的跨输出测试/复测阶段。
 
@@ -425,8 +434,8 @@ hyprctl -j layers
 | UPD-02 | 🟡 | Linux release 资产 | Linux publish 指向 Wandering233，新包更新源校验通过；release 工作流未执行 | 真实发版/下载/升级验证 | P0 |
 | UPD-03 | ✅ | `APPIMAGE` 检测/手动更新 | 打包 Linux 无 `APPIMAGE` 时更新状态为 `error: unsupported`，UI 已加中/英/日文案；AppImage 才启用 | 已验 | P0 |
 | UPD-04 | ✅ | 更新签名/校验 | `latest-linux.yml` 提供 sha512；`verify:linux-artifacts` 校验宿主/产物校验和；脚本核对版本/路径/大小/AppImage sha512/完整宿主摘要/staging/更新源；无 GPG/minisign | 已验（sha512 校验） | P1 |
-| UPD-05 | 🟡 | Electron/宿主配套更新 | 强制版本 0.1.5；新版本 ready 后校验自身两宿主摘要/版本；允许随 Electron 升级宿主版本；本地 feed 失败回滚通过 | 正式 Cyrene 两版本整包升级、FUSE 及用户数据迁移仍待验 | P1 |
-| UPD-06 | ✅ | 回滚/旧版本保留 | 同目录 stage 校验/原子替换，保留 previous.AppImage；worker 监测健康、失败/超时恢复；中断后下次启动恢复；文件/进程测试及真实 updater 本地 feed 通过 | 当前 AppImage 文件事务已验；正式整包和数据迁移另列 UPD-05 | P2 |
+| UPD-05 | 🟡 | Electron/宿主配套更新 | 本地完整 AppImage 1.3.7→1.3.8 已验：FUSE、宿主摘要与版本、健康确认、设置与会话读回 | 跨正式发行版的数据迁移及更换 Electron/宿主后的兼容性 | P1 |
+| UPD-06 | ✅ | 回滚/旧版本保留 | 文件与进程回归通过；主机上中断候选整包启动后，固定路径恢复旧包，SHA-512 一致，旧版自动重启 | 用户数据迁移不随包回滚 | P2 |
 | SBX-01 | ✅ | SRT Linux 初始化 | 补齐 socat 后实机 `SandboxManager.initialize` + `wrapWithSandboxArgv`，bwrap 执行 `echo sandbox-ok` 成功 | 已验 | P0 |
 | SBX-02 | ✅ | 沙箱系统依赖 | bwrap/socat/rg 检测已实现；历史补 socat 后可执行，本次 PATH 缺 socat | 先安装依赖再测受限 Shell | P0 |
 | SBX-03 | ✅ | seccomp 二进制 asarUnpack | electron-builder asarUnpack 增加 `@anthropic-ai/sandbox-runtime/vendor/seccomp/**`；打包目录验证解包路径 | 已验 | P1 |
@@ -476,7 +485,7 @@ hyprctl -j layers
 | OVL-14 | 先核对 Electron shared texture 的 Linux handle/fence，再导入 DMA-BUF | GPU/驱动矩阵、释放回执、帧同步和 CPU 回退 |
 | FOCUS-01/04 | activation token / 系统通知 action 接入 activation broker | 用户动作激活，后台不抢焦点；通知服务实测 |
 | WIN-05/06 | 分项探针检查剪贴板、对话框、拖放、密钥环、portal ScreenCast/desktopCapturer | 真实授权、失败/取消和重启恢复 |
-| UPD-05 | 在允许 FUSE 挂载的主机终端，用两版完整 AppImage、本地 feed 和临时用户目录测试 | 确认新版本启动、宿主校验、设置与会话仍可读取；启动失败时确认旧版恢复。回滚不撤销用户数据迁移 |
+| UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
 | UPD-02 | 单独运行 release 工作流并检查 fork 上的发布资产 | 核对下载的 AppImage、tar.gz 和更新元数据 |
 | OVL-24/26 | arm64 工具链与目标机；旧 glibc 环境内重构建宿主/AppImage | 架构和动态依赖/运行兼容性，Arch 包不能代替旧发行版验收 |
 
