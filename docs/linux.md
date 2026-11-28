@@ -44,7 +44,9 @@ pnpm run verify:linux-artifacts
 
 产物在 `release/`。打包时将 `resources/bin/linux/` 下的宿主和 `SHA256SUMS` 放入包内 `resources/bin/`。校验检查版本、AppImage 路径、大小和 SHA-512，以及宿主摘要和更新源。Linux 更新源指向 `Wandering233/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新。正式发布和两版 AppImage 的完整升级仍待验收。
 
-Hyprland 不在 Electron 默认识别的 Linux 桌面列表中，`safeStorage` 会退回 `basic_text`。应用在 `app.ready` 前显式选择 `gnome-libsecret`，用户传入 `--password-store` 时保留其选择。2026-11-29 在主机隔离用户目录中实测：频道密钥以 `enc:` 写入 `channels-settings.json`，应用重启后解密为原值；sticker 文件选择器打开了 `xdg-desktop-portal-gtk` 的 “Open File” 窗口。真实剪贴板读写、拖放和文件选中后的保存流程仍未验。
+Hyprland 不在 Electron 默认识别的 Linux 桌面列表中，`safeStorage` 会退回 `basic_text`。应用在 `app.ready` 前显式选择 `gnome-libsecret`，用户传入 `--password-store` 时保留其选择。2026-11-29 在主机隔离用户目录中实测：频道密钥以 `enc:` 写入 `channels-settings.json`，应用重启后解密为原值；sticker 文件选择器打开了 `xdg-desktop-portal-gtk` 的 “Open File” 窗口。
+
+同版本 Electron 的最小可见窗口继续用 UInput 操作原生 portal：选择指定 PNG 时返回该绝对路径，第二次按 Escape 返回 `canceled: true`。完整 Cyrene 的隔离 debug 启动在本机会话多次触发 Electron GPU 进程 SIGTRAP，未完成其剪贴板回调和文件选中后的生产保存链路，因此不把这两项记为通过。真实剪贴板双向读写、拖放和选择后保存仍未验。
 
 ## 诊断与操作入口
 
@@ -452,7 +454,7 @@ hyprctl -j layers
 | WIN-02 | ❌ | 普通窗口置顶 | 已找到当前源码的 `hl.dsp.window.alter_zorder`，尚未实现持续置顶；pin 不是置顶 | 需验证持续层级语义，不能只用一次排序代替 | P1 |
 | WIN-03 | ✅ | 全局光标查询 | 仅 Hyprland：`hyprctl -j cursorpos` 回退（100ms 缓存），用于 toast/窗口显示器选择；Electron 返回 0,0 已规避 | 仅 Hyprland；跨 DE 不做 | P1 |
 | WIN-04 | ✅ | 透明/焦点/激活 | 主机项目聊天最大化/还原、音乐透明像素/激活/重建通过；普通提醒 fallback 显示/重显不夺焦点，取消/规则清理有回归 | 当前 Hyprland 场景已验；activation token 另列 FOCUS-01 | P1 |
-| WIN-05 | 🟡 | 剪贴板/文件选择/拖放/密钥环 | Hyprland 强制使用 `gnome-libsecret`；实测 `enc:` 落盘、重启解密和原生文件选择器打开 | 真实剪贴板读写、拖放、文件选中/保存流程 | P1 |
+| WIN-05 | 🟡 | 剪贴板/文件选择/拖放/密钥环 | Hyprland 强制使用 `gnome-libsecret`；实测 `enc:` 落盘、重启解密；原生 portal 选择 PNG 及 Escape 取消均通过 | 生产剪贴板回调、真实拖放、选择后保存 | P1 |
 | WIN-06 | ❌ | 屏幕录制/desktopCapturer | 未验证；仅 Hyprland 范围 | 仅 Hyprland | P2 |
 | WIN-07 | ➖ | X11 回归 | 无 X11 路径；按范围不做 | 不适用 | P1 |
 | DOC-01 | ✅ | 安装/排障/升级文档 | 本文统一依赖、运行、诊断、验收和 QS 事故记录 | 已合并；旧重复文档移除 | P1 |
@@ -494,7 +496,7 @@ Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运�
 | OVL-02 | 全屏透明父 surface + 宠物局部 subsurface/viewporter | 先补像素/坐标/缩放/input region，再与旧全屏 buffer 对比；异常可回退 |
 | OVL-14 | 先核对 Electron shared texture 的 Linux handle/fence，再导入 DMA-BUF | GPU/驱动矩阵、释放回执、帧同步和 CPU 回退 |
 | FOCUS-01/04 | activation token / 系统通知 action 接入 activation broker | 用户动作激活，后台不抢焦点；通知服务实测 |
-| WIN-05 | 在不覆盖用户现有剪贴板的前提下，用独立窗口验证文本/文件剪贴板、拖放和选择器取消/保存 | 应用与系统双向读写、真实拖放、portal 选择成功/取消 |
+| WIN-05 | 在可稳定启动的生产窗口验证文本/文件剪贴板、拖放和 sticker 选择后保存；测试前保存并恢复现有剪贴板 | 应用与系统双向读写、真实拖放、选择成功/取消及保存 |
 | WIN-06 | 分项探针检查 portal ScreenCast 与 desktopCapturer | 授权、拒绝、取消和重启恢复 |
 | UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
 | UPD-02 | 先确定新版本号和 tag；获得发布授权后再推送 tag，或从 tag 手动勾选发布 | 在 fork 核对 Release 中的 AppImage、tar.gz、更新元数据及实际下载升级 |
