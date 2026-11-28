@@ -57,11 +57,12 @@ function createFakeWindow() {
 import { createWindowManager } from "./window-manager";
 import { createOnboardingBrowserWindow } from "./create-aux-windows";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe("pet window resource release", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.stubEnv("HYPRLAND_INSTANCE_SIGNATURE", "");
     vi.clearAllMocks();
     mocks.createdWindows = [];
     mocks.createPetWindow.mockImplementation(() => {

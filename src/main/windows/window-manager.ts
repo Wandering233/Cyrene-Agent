@@ -18,6 +18,7 @@ import { broadcastToAllWindows } from "./broadcast";
 import { PetWindowMoveController } from "../pet-window-movement";
 import { getPetOverlay } from "../pet-overlay";
 import { hasCurrentDisclaimerConsent as isCurrentDisclaimerConsent } from "../../shared/disclaimer";
+import { setHyprlandWindowAlwaysOnTop } from "../linux/hyprland-always-on-top";
 
 const PET_WINDOW_RESOURCE_RELEASE_DELAY_MS = 30_000;
 
@@ -210,7 +211,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
           const fallback = createPetWindowInstance(showOnReady, true);
           const settings = options.loadPetWindowSettingsSlice();
           const alwaysOnTop = settings.petAlwaysOnTop ?? true;
-          fallback.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? "screen-saver" : "normal");
+          void setHyprlandWindowAlwaysOnTop(fallback, alwaysOnTop);
           if (showOnReady) fallback.show();
         } catch (fallbackError) {
           console.error("[WindowManager] pet fallback failed:", fallbackError);
@@ -235,7 +236,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     const alwaysOnTop = settings.petAlwaysOnTop ?? true;
     const overlay = getPetOverlay(win);
     if (overlay) overlay.setAlwaysOnTop(alwaysOnTop);
-    else win.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? "screen-saver" : "normal");
+    else void setHyprlandWindowAlwaysOnTop(win, alwaysOnTop);
     return win;
   }
 
@@ -360,7 +361,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         overlay.setAlwaysOnTop(alwaysOnTop);
         return;
       }
-      win.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? "screen-saver" : "normal");
+      void setHyprlandWindowAlwaysOnTop(win, alwaysOnTop);
     },
     setPetWindowInteractive(interactive: boolean): void {
       const win = getUsablePetWindow();
