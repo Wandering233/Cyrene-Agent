@@ -123,7 +123,7 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 | 检查 | 结果与适用范围 |
 |---|---|
 | 全量 JS/TS | 最近一次 7134 通过、36 跳过；644 个文件通过、6 个跳过 |
-| 产物校验回归 | 17 项通过，含替换/截断、错误元数据、宿主/staging/更新源不符及安装 worker 缺失/旧版 |
+| 产物校验回归 | 18 项通过，含发布 dry-run/tag 安全门、替换/截断、错误元数据、宿主/staging/更新源不符及安装 worker 缺失/旧版 |
 | 类型检查与构建 | main/preload/renderer、Vite/CLI/Rust 及 Linux 打包通过；有既有编译/大包警告 |
 | Rust | layer 25 项、fullscreen 22 项通过，包含主触点/多点/取消边界 |
 | 桌宠与缩放 | 历史透明区域穿透、点击/拖拽、2x 与 1.25、位置保存通过；1.5 未单独验 |
@@ -462,6 +462,8 @@ hyprctl -j layers
 首轮 [Linux / Wayland](https://github.com/Wandering233/Cyrene-Agent/actions/runs/44170049698) 失败：Ubuntu runner 缺少 `xkbcommon.pc`；QQ 测试在模块进入 `running` 前发入站消息，AppImage 测试在更新进程收尾前删除临时目录。已补齐构建依赖和测试同步。
 
 2026-11-28，[复跑](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46108923555)在提交 `05d9364a` 上通过。两项作业均执行到最后：`node` 通过三项类型检查、7,134 项测试（36 项跳过）和 17 项产物校验测试；`native` 通过 47 项 Rust 测试及两份可执行文件的摘要校验。
+
+2026-11-29，[最终分支 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46164037568)在提交 `b3658868` 上再次通过。`node` 仍为 7,134 项通过、36 项跳过，产物回归增至 18 项；`native` 继续通过 47 项 Rust 测试和两份宿主摘要校验。
 
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
