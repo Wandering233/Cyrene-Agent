@@ -105,10 +105,13 @@ test("Linux 发布工作流在分支手动运行时不创建 release", async () 
   const steps = workflow.jobs["linux-release"].steps;
   const upload = steps.find((step) => step.name === "Upload Linux build artifacts");
   const release = steps.find((step) => step.name === "Publish Linux release");
+  const electron = steps.find((step) => step.name === "Ensure Electron binary is installed");
   assert.match(upload.if, /inputs\.publish == false/);
   assert.match(upload.if, /refs\/heads\//);
   assert.match(release.if, /refs\/tags\/v/);
   assert.match(release.if, /inputs\.publish == true/);
+  assert.match(electron.run, /pnpm rebuild electron/);
+  assert.match(electron.run, /pnpm exec electron --version/);
   assert.equal(upload.uses, "actions/upload-artifact@v7");
   assert.equal(release.uses, "softprops/action-gh-release@v2");
 });
