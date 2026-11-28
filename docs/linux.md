@@ -471,7 +471,7 @@ hyprctl -j layers
 
 2026-11-28，[复跑](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46108923555)在提交 `05d9364a` 上通过。两项作业均执行到最后：`node` 通过三项类型检查、7,134 项测试（36 项跳过）和 17 项产物校验测试；`native` 通过 47 项 Rust 测试及两份可执行文件的摘要校验。
 
-2026-11-29，[最终分支 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46166547760)在提交 `951b37d4` 上通过。`node` 通过 7,137 项测试（36 项跳过）、三项类型检查和 18 项产物回归；`native` 继续通过 47 项 Rust 测试和两份宿主摘要校验。
+2026-11-29，[最终分支 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46180939007)在提交 `d01da8ee` 上通过。`node` 通过 7,141 项测试（36 项跳过）、三项类型检查和 18 项产物回归；`native` 继续通过 47 项 Rust 测试和两份宿主摘要校验。
 
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
