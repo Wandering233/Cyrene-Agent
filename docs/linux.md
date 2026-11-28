@@ -1,12 +1,12 @@
 # Linux / Hyprland 开发与验收
 
-更新于 **2026-11-28**。本文记录 `cyreneOnHyprland` 分支的 Linux 安装、验收和排障。
+更新于 **2026-11-29**。本文记录 `cyreneOnHyprland` 分支的 Linux 安装、验收和排障。
 
 ## 范围与现状
 
 使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.1 / Electron 44.7.2 / x64**；其他桌面及 X11 不验，SRT 网络 allowlist、DNS 和代理继续暂缓。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
 
-86 项中 **65 项完成、7 项部分完成、9 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
+86 项中 **65 项完成、8 项部分完成、8 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
 
 本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。这不能替代界面正常和输入可用的验证。当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1，没有 Cyrene overlay；PATH 缺少 socat。
 
@@ -43,6 +43,8 @@ pnpm run verify:linux-artifacts
 ```
 
 产物在 `release/`。打包时将 `resources/bin/linux/` 下的宿主和 `SHA256SUMS` 放入包内 `resources/bin/`。校验检查版本、AppImage 路径、大小和 SHA-512，以及宿主摘要和更新源。Linux 更新源指向 `Wandering233/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新。正式发布和两版 AppImage 的完整升级仍待验收。
+
+Hyprland 不在 Electron 默认识别的 Linux 桌面列表中，`safeStorage` 会退回 `basic_text`。应用在 `app.ready` 前显式选择 `gnome-libsecret`，用户传入 `--password-store` 时保留其选择。2026-11-29 在主机隔离用户目录中实测：频道密钥以 `enc:` 写入 `channels-settings.json`，应用重启后解密为原值；sticker 文件选择器打开了 `xdg-desktop-portal-gtk` 的 “Open File” 窗口。真实剪贴板读写、拖放和文件选中后的保存流程仍未验。
 
 ## 诊断与操作入口
 
@@ -450,7 +452,7 @@ hyprctl -j layers
 | WIN-02 | ❌ | 普通窗口置顶 | 已找到当前源码的 `hl.dsp.window.alter_zorder`，尚未实现持续置顶；pin 不是置顶 | 需验证持续层级语义，不能只用一次排序代替 | P1 |
 | WIN-03 | ✅ | 全局光标查询 | 仅 Hyprland：`hyprctl -j cursorpos` 回退（100ms 缓存），用于 toast/窗口显示器选择；Electron 返回 0,0 已规避 | 仅 Hyprland；跨 DE 不做 | P1 |
 | WIN-04 | ✅ | 透明/焦点/激活 | 主机项目聊天最大化/还原、音乐透明像素/激活/重建通过；普通提醒 fallback 显示/重显不夺焦点，取消/规则清理有回归 | 当前 Hyprland 场景已验；activation token 另列 FOCUS-01 | P1 |
-| WIN-05 | ❌ | 剪贴板/文件选择/拖放/密钥环 | 未做 Wayland 回归；仅 Hyprland 范围 | 仅 Hyprland | P1 |
+| WIN-05 | 🟡 | 剪贴板/文件选择/拖放/密钥环 | Hyprland 强制使用 `gnome-libsecret`；实测 `enc:` 落盘、重启解密和原生文件选择器打开 | 真实剪贴板读写、拖放、文件选中/保存流程 | P1 |
 | WIN-06 | ❌ | 屏幕录制/desktopCapturer | 未验证；仅 Hyprland 范围 | 仅 Hyprland | P2 |
 | WIN-07 | ➖ | X11 回归 | 无 X11 路径；按范围不做 | 不适用 | P1 |
 | DOC-01 | ✅ | 安装/排障/升级文档 | 本文统一依赖、运行、诊断、验收和 QS 事故记录 | 已合并；旧重复文档移除 | P1 |
@@ -492,7 +494,8 @@ Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运�
 | OVL-02 | 全屏透明父 surface + 宠物局部 subsurface/viewporter | 先补像素/坐标/缩放/input region，再与旧全屏 buffer 对比；异常可回退 |
 | OVL-14 | 先核对 Electron shared texture 的 Linux handle/fence，再导入 DMA-BUF | GPU/驱动矩阵、释放回执、帧同步和 CPU 回退 |
 | FOCUS-01/04 | activation token / 系统通知 action 接入 activation broker | 用户动作激活，后台不抢焦点；通知服务实测 |
-| WIN-05/06 | 分项探针检查剪贴板、对话框、拖放、密钥环、portal ScreenCast/desktopCapturer | 真实授权、失败/取消和重启恢复 |
+| WIN-05 | 在不覆盖用户现有剪贴板的前提下，用独立窗口验证文本/文件剪贴板、拖放和选择器取消/保存 | 应用与系统双向读写、真实拖放、portal 选择成功/取消 |
+| WIN-06 | 分项探针检查 portal ScreenCast 与 desktopCapturer | 授权、拒绝、取消和重启恢复 |
 | UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
 | UPD-02 | 先确定新版本号和 tag；获得发布授权后再推送 tag，或从 tag 手动勾选发布 | 在 fork 核对 Release 中的 AppImage、tar.gz、更新元数据及实际下载升级 |
 | OVL-24/26 | arm64 工具链与目标机；旧 glibc 环境内重构建宿主/AppImage | 架构和动态依赖/运行兼容性，Arch 包不能代替旧发行版验收 |
