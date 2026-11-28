@@ -6,7 +6,7 @@
 
 使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.1 / Electron 44.7.2 / x64**；其他桌面及 X11 不验，SRT 网络 allowlist、DNS 和代理继续暂缓。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
 
-86 项中 **66 项完成、8 项部分完成、7 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
+86 项中 **67 项完成、7 项部分完成、7 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
 
 本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。这不能替代界面正常和输入可用的验证。当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1，没有 Cyrene overlay；PATH 缺少 socat。
 
@@ -15,7 +15,7 @@
 需要 Node.js 24（本机 24.14.0）、pnpm 10.33.0、Rust stable 与 Wayland 会话。Arch Linux 系统依赖：
 
 ```bash
-sudo pacman -S --needed git bash mpv ffmpeg libsecret grim slurp bubblewrap socat ripgrep python pkgconf libxkbcommon
+sudo pacman -S --needed git bash mpv ffmpeg libsecret grim slurp wl-clipboard bubblewrap socat ripgrep python pkgconf libxkbcommon
 pnpm install --frozen-lockfile
 pnpm run build:overlay-host
 pnpm run build
@@ -46,7 +46,9 @@ pnpm run verify:linux-artifacts
 
 Hyprland 不在 Electron 默认识别的 Linux 桌面列表中，`safeStorage` 会退回 `basic_text`。应用在 `app.ready` 前显式选择 `gnome-libsecret`，用户传入 `--password-store` 时保留其选择。2026-11-29 在主机隔离用户目录中实测：频道密钥以 `enc:` 写入 `channels-settings.json`，应用重启后解密为原值；sticker 文件选择器打开了 `xdg-desktop-portal-gtk` 的 “Open File” 窗口。
 
-同版本 Electron 的最小可见窗口继续用 UInput 操作原生 portal：选择指定 PNG 时返回该绝对路径，第二次按 Escape 返回 `canceled: true`。完整 Cyrene 的隔离 UI 自动化曾因 `ready-to-show` 超时被测试脚本强制结束；随后 Chromium 子进程退出产生 SIGTRAP。完成交互的 picker 进程没有出现该信号，因此这些 core 属于清理时序，不能当作产品启动崩溃。生产剪贴板回调、真实拖放和选择后保存仍未完成，不记为通过。
+Electron 自身的文本 clipboard 在本次 Hyprland 会话中无法被 `wl-paste` 读取。文本复制现经 `cyreneClipboard` IPC 交给主进程，优先调用 `wl-clipboard` 的 `wl-copy`；文件 URI 粘贴优先调用 `wl-paste`，命令缺失或运行失败时回退 Electron clipboard。2026-11-29 用实际 main/preload/renderer 链路验证：渲染页写文本后 `wl-paste` 读到相同内容，系统文本可粘贴进渲染页，`text/uri-list` 可还原文件路径；sticker 文件选择成功后生成了 `stickers/portal-probe.png` 和 manifest，取消未写盘。
+
+同版本 Electron 的最小可见窗口继续用 UInput 操作原生 portal：选择指定 PNG 时返回该绝对路径，第二次按 Escape 返回 `canceled: true`。另用 Thunar 向实际 preload 的目标窗口拖拽 `drag-me.png`，页面收到 `dataTransfer.files`，`webUtils.getPathForFile` 与 `CHAT_INGEST_FILES` 返回 `/tmp/cyrene-drag-source/drag-me.png`。完整 Cyrene 的隔离 UI 自动化曾因 `ready-to-show` 超时被测试脚本强制结束；随后 Chromium 子进程退出产生 SIGTRAP，这属于清理时序，不是本次已完成的 clipboard/drag 路径失败。
 
 `WIN-06` 用 Electron 44.7.2 和 `WebRTCPipeWireCapturer` 触发 `getDisplayMedia` 与 portal ScreenCast。Hyprland share picker 授权后返回 `screen:1:0:s / Entire screen`，实际视频帧为 2238×1492，非黑像素 3,338,989，证明 PipeWire 取流不是黑屏。UInput 点击显示器与 Share 后 `desktopCapturer` 返回完整屏幕源；点击 Cancel 返回 source acquisition failure；同一隔离配置连续重启两次均再次获得 `Entire screen`。完成该流程的进程正常退出，没有产生 SIGTRAP。
 
@@ -456,7 +458,7 @@ hyprctl -j layers
 | WIN-02 | ❌ | 普通窗口置顶 | 已找到当前源码的 `hl.dsp.window.alter_zorder`，尚未实现持续置顶；pin 不是置顶 | 需验证持续层级语义，不能只用一次排序代替 | P1 |
 | WIN-03 | ✅ | 全局光标查询 | 仅 Hyprland：`hyprctl -j cursorpos` 回退（100ms 缓存），用于 toast/窗口显示器选择；Electron 返回 0,0 已规避 | 仅 Hyprland；跨 DE 不做 | P1 |
 | WIN-04 | ✅ | 透明/焦点/激活 | 主机项目聊天最大化/还原、音乐透明像素/激活/重建通过；普通提醒 fallback 显示/重显不夺焦点，取消/规则清理有回归 | 当前 Hyprland 场景已验；activation token 另列 FOCUS-01 | P1 |
-| WIN-05 | 🟡 | 剪贴板/文件选择/拖放/密钥环 | Hyprland 强制使用 `gnome-libsecret`；实测 `enc:` 落盘、重启解密；原生 portal 选择 PNG 及 Escape 取消均通过 | 生产剪贴板回调、真实拖放、选择后保存 | P1 |
+| WIN-05 | ✅ | 剪贴板/文件选择/拖放/密钥环 | `gnome-libsecret`、Wayland 文本/文件 URI、portal 选择/取消、sticker 保存和 Thunar 原生拖放均通过 | Hyprland 当前桌面已验证 | P1 |
 | WIN-06 | ✅ | 屏幕录制/desktopCapturer | Hyprland portal 实取 `Entire screen`；PipeWire 帧 2238×1492 且非黑；Cancel 与连续重启通过 | 当前 Hyprland 输出、桌面捕获 | P2 |
 | WIN-07 | ➖ | X11 回归 | 无 X11 路径；按范围不做 | 不适用 | P1 |
 | DOC-01 | ✅ | 安装/排障/升级文档 | 本文统一依赖、运行、诊断、验收和 QS 事故记录 | 已合并；旧重复文档移除 | P1 |
@@ -498,7 +500,6 @@ Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运�
 | OVL-02 | 全屏透明父 surface + 宠物局部 subsurface/viewporter | 先补像素/坐标/缩放/input region，再与旧全屏 buffer 对比；异常可回退 |
 | OVL-14 | 先核对 Electron shared texture 的 Linux handle/fence，再导入 DMA-BUF | GPU/驱动矩阵、释放回执、帧同步和 CPU 回退 |
 | FOCUS-01/04 | activation token / 系统通知 action 接入 activation broker | 用户动作激活，后台不抢焦点；通知服务实测 |
-| WIN-05 | 在可稳定启动的生产窗口验证文本/文件剪贴板、拖放和 sticker 选择后保存；测试前保存并恢复现有剪贴板 | 应用与系统双向读写、真实拖放、选择成功/取消及保存 |
 | UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
 | UPD-02 | 先确定新版本号和 tag；获得发布授权后再推送 tag，或从 tag 手动勾选发布 | 在 fork 核对 Release 中的 AppImage、tar.gz、更新元数据及实际下载升级 |
 | OVL-24/26 | arm64 工具链与目标机；旧 glibc 环境内重构建宿主/AppImage | 架构和动态依赖/运行兼容性，Arch 包不能代替旧发行版验收 |

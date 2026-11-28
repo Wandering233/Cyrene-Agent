@@ -1,5 +1,6 @@
 import { withAccessibleToastWindow } from "../toast/toast-accessibility";
 import { setNotificationsControlHandler, setPetMenuControlHandler } from "../control/control-server";
+import { registerClipboardIpc } from "../clipboard/clipboard-ipc";
 import { createPetMenuWindow } from "../pet-overlay/pet-menu-window";
 import { disposeAllShellJobs } from "../orchestrator/tools/builtin-tools/shell-job-manager";
 import { closeConversationDatabases } from "../storage/conversation-database-client";
@@ -387,6 +388,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       registerProtocolHandlers,
       registerShellIpc: ({ ipc, windowManager, live2dWindowLifecycle }) => {
         // quit 由组合根注入：窗口系统 IPC 不直接依赖 electron app，且退出仍走受控链路。
+        registerClipboardIpc({ ipc });
         registerWindowSystemIpc({ ipc, windowManager, quit: () => app.quit() });
         registerChatUiIpc({ ipc, live2dWindowLifecycle, windowManager });
         const petMenu = createPetMenuWindow({ ipc, openSettings: () => windowManager.openSettings("appearance"),

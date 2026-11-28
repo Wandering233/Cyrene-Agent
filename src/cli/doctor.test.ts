@@ -12,6 +12,8 @@ describe("runDoctor", () => {
     });
     expect(result.lines.join("\n")).toContain("Wayland session detected");
     expect(result.lines.join("\n")).toContain("socat");
+    expect(result.lines.join("\n")).toContain("wl-copy");
+    expect(result.lines.join("\n")).toContain("wl-paste");
     expect(result.ok).toBe(false);
   });
 

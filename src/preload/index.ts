@@ -67,6 +67,10 @@ const cyreneApi = {
   },
 };
 
+const clipboardApi = {
+  writeText: (text: string): Promise<boolean> => ipcRenderer.invoke(IPC.CLIPBOARD_WRITE_TEXT, text),
+};
+
 const appUpdateApi: AppUpdateApi = {
   getState: () => ipcRenderer.invoke(IPC.APP_UPDATE_GET_STATE),
   check: () => ipcRenderer.invoke(IPC.APP_UPDATE_CHECK),
@@ -130,6 +134,7 @@ const chatApi = {
 };
 
 contextBridge.exposeInMainWorld("cyrene", cyreneApi);
+contextBridge.exposeInMainWorld("cyreneClipboard", clipboardApi);
 contextBridge.exposeInMainWorld("appUpdate", appUpdateApi);
 contextBridge.exposeInMainWorld("chat", chatApi);
 

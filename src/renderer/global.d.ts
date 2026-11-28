@@ -198,6 +198,9 @@ declare global {
     cyrene?: {
       quit: () => void;
     };
+    cyreneClipboard?: {
+      writeText: (text: string) => Promise<boolean>;
+    };
     cyreneAvatar?: {
       get: () => Promise<string | null>;
       upload: () => Promise<boolean>;

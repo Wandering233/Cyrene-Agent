@@ -78,6 +78,8 @@ export function runDoctor(options: DoctorOptions = {}): DoctorResult {
     ["slurp", "region selection", false, false],
     ["hyprctl", "Hyprland hotkeys", false, false],
     ["gdbus", "portal/DBus diagnostics", false, false],
+    ["wl-copy", "Wayland text clipboard", false, false],
+    ["wl-paste", "Wayland file clipboard", false, false],
   ];
   for (const [command, label, required, _unused] of binaries) {
     const present = commandExists(command);

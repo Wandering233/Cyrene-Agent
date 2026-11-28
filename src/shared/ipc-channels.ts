@@ -44,6 +44,7 @@ export const IPC = {
   PET_MENU_OPEN: "pet:menu-open",
   PET_MENU_ACTION: "pet:menu-action",
   APP_QUIT: "app:quit",
+  CLIPBOARD_WRITE_TEXT: "clipboard:write-text",
 
   // GitHub 应用更新
   APP_UPDATE_GET_STATE: "app-update:get-state",
