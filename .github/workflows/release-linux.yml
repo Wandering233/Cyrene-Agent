@@ -36,7 +36,7 @@ jobs:
       - name: Ensure Electron binary is installed
         run: |
           pnpm rebuild electron
-          pnpm exec electron --version
+          pnpm exec electron --no-sandbox --version
       - run: pnpm run package:linux
       - run: node scripts/verify/linux-artifacts.mjs release
       - name: Upload Linux build artifacts
