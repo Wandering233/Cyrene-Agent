@@ -6,7 +6,7 @@
 
 使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.1 / Electron 44.7.2 / x64**；其他桌面及 X11 不验，SRT 网络 allowlist、DNS 和代理继续暂缓。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
 
-86 项中 **67 项完成、7 项部分完成、7 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
+86 项中 **68 项完成、6 项部分完成、7 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
 
 本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。这不能替代界面正常和输入可用的验证。当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1，没有 Cyrene overlay；PATH 缺少 socat。
 
@@ -130,7 +130,7 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 
 | 检查 | 结果与适用范围 |
 |---|---|
-| 全量 JS/TS | 最近一次 7134 通过、36 跳过；644 个文件通过、6 个跳过 |
+| 全量 JS/TS | 最近一次 7141 通过、36 跳过；647 个文件通过、6 个跳过 |
 | 产物校验回归 | 18 项通过，含发布 dry-run/tag 安全门、替换/截断、错误元数据、宿主/staging/更新源不符及安装 worker 缺失/旧版 |
 | 类型检查与构建 | main/preload/renderer、Vite/CLI/Rust 及 Linux 打包通过；有既有编译/大包警告 |
 | Rust | layer 25 项、fullscreen 22 项通过，包含主触点/多点/取消边界 |
@@ -139,6 +139,7 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 | 普通窗口 | 主机实测位置/模式恢复、项目聊天最大化/还原、音乐透明像素/显式激活/重建，以及提醒 fallback 不抢焦点；左侧 2x 为历史结果，当前单输出跳过 |
 | 快捷键 | 真实 Hyprland 注册、占用保护、修改、暂停/恢复、禁用/保存/退出解绑通过；portal 拒绝路径有测试 |
 | 截图与标注 | grim 全屏/区域/窗口与剪贴板有实测；矩形内部无对角线，同尺寸 PNG 与 0600、取消/撤销通过 |
+| Portal 截图 | `Screenshot` 交互请求经真实区域拖拽返回 response 0；输出 701×501 PNG，351,201 像素中 348,801 非黑 |
 | Toast | 历史右下角 440×100、点击激活；独立提醒窗口 Tab/Enter/Space/Escape 通过 |
 | 自启动/启动 | 较早 AppImage/目录版和 XDG autostart 有实测；当前最终包完成构建和摘要校验，启动/交互待复测 |
 | 最新本地包 | 2026-11-18：AppImage 1083285644 字节、tar.gz 1091697430 字节；宿主 0.1.5；app.asar/两宿主/worker 实际归档摘要与最终构建/staging/源码一致，sha512/更新源通过；包内窗口最大化/透明/焦点回归通过 |
@@ -408,7 +409,7 @@ hyprctl -j layers
 
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
-| SHOT-01 | 🟡 | portal 截图 | Hyprland 独立非交互探针返回 response 2；有 grim 直接走 grim | portal 交互实测；其他桌面在范围外 | P0 |
+| SHOT-01 | ✅ | portal 截图 | Hyprland 交互请求返回 response 0；UInput 选区生成 701×501、非黑 PNG；结果临时文件已清理 | Hyprland portal 已验；其他桌面范围外 | P0 |
 | SHOT-02 | ✅ | 全屏/区域/窗口截图 | Hyprland：grim 全屏/区域实测；`screenshot-window` 在 activewindow 为空时回退 cursor+clients，实机捕获 1019×1374 窗口 PNG | 已验 | P0 |
 | SHOT-03 | ✅ | 截图标注 | 矩形对角线已修复；撤销/保存/取消单测和真实 PNG 像素/0600 验证通过 | 当前工具已验；文字/马赛克可后续 | P0 |
 | SHOT-04 | ✅ | 剪贴板/文件保存 | 截图/标注写入 userData/screenshots；热键 ClipboardItem 写剪贴板（Electron 实测读回 image/png）；标注保存实测 | 已验 | P0 |
