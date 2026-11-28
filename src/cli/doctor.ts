@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -8,6 +9,7 @@ export interface DoctorOptions {
   arch?: string;
   cwd?: string;
   commandExists?(command: string): boolean;
+  commandVersion?(command: string, args: string[]): string | null;
   portalActive?(): boolean | null;
 }
 
@@ -28,6 +30,19 @@ function pathCommandExists(command: string): boolean {
   return false;
 }
 
+function pathCommandVersion(command: string, args: string[]): string | null {
+  try {
+    return execFileSync(command, args, {
+      encoding: "utf8",
+      timeout: 1500,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim() || null;
+  } catch (error) {
+    const value = error as { stdout?: unknown; stderr?: unknown };
+    return String(value.stdout ?? value.stderr ?? "").trim() || null;
+  }
+}
+
 function configRoot(env: NodeJS.ProcessEnv): string {
   return env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), ".config");
 }
@@ -44,6 +59,7 @@ export function runDoctor(options: DoctorOptions = {}): DoctorResult {
   const arch = options.arch ?? process.arch;
   const cwd = options.cwd ?? process.cwd();
   const commandExists = options.commandExists ?? pathCommandExists;
+  const commandVersion = options.commandVersion ?? pathCommandVersion;
   const lines: string[] = [];
   let ok = true;
 
@@ -70,21 +86,37 @@ export function runDoctor(options: DoctorOptions = {}): DoctorResult {
     else lines.push(`  ⚠ APPIMAGE unset; in-app update disabled for packaged installs`);
   }
 
-  const binaries: Array<[string, string, boolean, boolean]> = [
-    ["bwrap", "bubblewrap sandbox", true, false],
-    ["socat", "sandbox network bridge", true, false],
-    ["rg", "ripgrep sandbox helper", false, false],
-    ["grim", "Hyprland/wlroots screenshot", false, false],
-    ["slurp", "region selection", false, false],
-    ["hyprctl", "Hyprland hotkeys", false, false],
-    ["gdbus", "portal/DBus diagnostics", false, false],
-    ["wl-copy", "Wayland text clipboard", false, false],
-    ["wl-paste", "Wayland file clipboard", false, false],
+  const binaries: Array<[string, string, boolean]> = [
+    ["bwrap", "bubblewrap sandbox", true],
+    ["socat", "sandbox network bridge", true],
+    ["python3", "AppImage update worker (3.11+)", Boolean(env.APPIMAGE)],
+    ["rg", "ripgrep sandbox helper", false],
+    ["grim", "Hyprland/wlroots screenshot", false],
+    ["slurp", "region selection", false],
+    ["hyprctl", "Hyprland hotkeys", false],
+    ["gdbus", "portal/DBus diagnostics", false],
+    ["wl-copy", "Wayland text clipboard", false],
+    ["wl-paste", "Wayland file clipboard", false],
+    ["mpv", "music playback", false],
+    ["ffmpeg", "audio conversion", false],
+    ["ffprobe", "audio metadata", false],
   ];
-  for (const [command, label, required, _unused] of binaries) {
+  for (const [command, label, required] of binaries) {
     const present = commandExists(command);
-    lines.push(`  ${present ? "✓" : required ? "✗" : "⚠"} ${command}: ${label}`);
-    if (!present && required) ok = false;
+    if (!present) {
+      lines.push(`  ${required ? "✗" : "⚠"} ${command}: ${label}`);
+      if (required) ok = false;
+      continue;
+    }
+    if (command === "python3") {
+      const version = commandVersion(command, ["--version"]);
+      const match = /Python\s+(\d+)\.(\d+)/i.exec(version ?? "");
+      const compatible = !!match && (Number(match[1]) > 3 || (Number(match[1]) === 3 && Number(match[2]) >= 11));
+      lines.push(`  ${compatible ? "✓" : required ? "✗" : "⚠"} ${command}: ${label}${match ? ` (${match[0]})` : " (version unknown)"}`);
+      if (!compatible && required) ok = false;
+      continue;
+    }
+    lines.push(`  ✓ ${command}: ${label}`);
   }
 
   const binaryCandidates = [
