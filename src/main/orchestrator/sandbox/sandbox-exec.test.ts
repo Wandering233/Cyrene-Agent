@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { resolveSandboxSessionFilesystem } from "./sandbox-exec";
+import { resolveSandboxNetworkConfig, resolveSandboxSessionFilesystem } from "./sandbox-exec";
 
 // ── 可控的 mock 状态（vi.hoisted：vi.mock 工厂里可引用） ──
 
@@ -103,6 +103,11 @@ beforeEach(async () => {
 afterEach(() => {
   if (origPlatform) Object.defineProperty(process, "platform", origPlatform);
   delete process.env.CYRENE_SRT;
+  delete process.env.CYRENE_SANDBOX_ALLOWED_DOMAINS;
+  delete process.env.CYRENE_SANDBOX_DENIED_DOMAINS;
+  delete process.env.CYRENE_SANDBOX_HTTP_PROXY;
+  delete process.env.CYRENE_SANDBOX_HTTPS_PROXY;
+  delete process.env.CYRENE_SANDBOX_NO_PROXY;
 });
 
 afterAll(() => {
@@ -157,6 +162,36 @@ describe("resolveSandboxSessionFilesystem", () => {
       denyRead: [],
       denyWrite: [],
       disabled: true,
+    });
+  });
+});
+
+describe("resolveSandboxNetworkConfig", () => {
+  it("keeps egress deny-all when no allowlist is configured", () => {
+    expect(resolveSandboxNetworkConfig({})).toEqual({ allowedDomains: [], deniedDomains: [] });
+  });
+
+  it("normalizes and deduplicates allow/deny domains and chains explicit proxies", () => {
+    expect(resolveSandboxNetworkConfig({
+      CYRENE_SANDBOX_ALLOWED_DOMAINS: " API.GitHub.com,*.example.com api.github.com. ",
+      CYRENE_SANDBOX_DENIED_DOMAINS: "telemetry.example.com, *.tracking.example.com",
+      CYRENE_SANDBOX_HTTP_PROXY: "http://127.0.0.1:8080",
+      CYRENE_SANDBOX_HTTPS_PROXY: "http://127.0.0.1:8443",
+      CYRENE_SANDBOX_NO_PROXY: "localhost,.internal.example.com",
+    })).toEqual({
+      allowedDomains: ["api.github.com", "*.example.com"],
+      deniedDomains: ["telemetry.example.com", "*.tracking.example.com"],
+      parentProxy: {
+        http: "http://127.0.0.1:8080",
+        https: "http://127.0.0.1:8443",
+        noProxy: "localhost,.internal.example.com",
+      },
+    });
+  });
+
+  it("falls back to standard proxy environment variables", () => {
+    expect(resolveSandboxNetworkConfig({ HTTP_PROXY: "http://proxy.example:3128", NO_PROXY: "example.internal" })).toMatchObject({
+      parentProxy: { http: "http://proxy.example:3128", https: "http://proxy.example:3128", noProxy: "example.internal" },
     });
   });
 });
@@ -406,6 +441,22 @@ describe("wrapWithSandbox 会话管理", () => {
         filesystem: { allowWrite: [cwd], denyRead: [], denyWrite: [] },
       }),
     );
+  });
+
+  it("network allowlist 变化 → 重置 SRT 会话并应用新策略", async () => {
+    process.env.CYRENE_SANDBOX_ALLOWED_DOMAINS = "api.github.com";
+    await sb.initSandbox();
+    const cwd = makeTempDir();
+
+    await sb.wrapWithSandbox("echo a", cwd);
+    process.env.CYRENE_SANDBOX_ALLOWED_DOMAINS = "api.github.com,*.example.com";
+    await sb.wrapWithSandbox("echo b", cwd);
+
+    expect(mocks.reset).toHaveBeenCalledTimes(1);
+    expect(mocks.initialize).toHaveBeenCalledTimes(2);
+    expect(mocks.initialize).toHaveBeenLastCalledWith(expect.objectContaining({
+      network: { allowedDomains: ["api.github.com", "*.example.com"], deniedDomains: [] },
+    }));
   });
 });
 

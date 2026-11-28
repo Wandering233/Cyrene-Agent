@@ -180,7 +180,44 @@ export function resolveSandboxSessionFilesystem(level: AgentFileAccessLevel, wor
   }
 }
 
-function buildSandboxConfig(level: AgentFileAccessLevel, workspaceRoot: string): SrtModule["SandboxRuntimeConfig"] {
+export interface SandboxNetworkConfig {
+  allowedDomains: string[];
+  deniedDomains: string[];
+  parentProxy?: { http?: string; https?: string; noProxy?: string };
+}
+
+function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = env[name] ?? env[name.toLowerCase()];
+  return value?.trim() || undefined;
+}
+
+function splitDomainList(value: string | undefined): string[] {
+  if (!value?.trim()) return [];
+  return [...new Set(value.split(/[\s,]+/).map((entry) => entry.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean))];
+}
+
+/**
+ * Resolve the SRT network policy. Empty allowlists intentionally deny all
+ * egress. SRT performs DNS through its host-side proxy, applies deniedDomains
+ * after allowlisting, and chains to the optional parent proxy.
+ */
+export function resolveSandboxNetworkConfig(env: NodeJS.ProcessEnv = process.env): SandboxNetworkConfig {
+  const http = readEnv(env, "CYRENE_SANDBOX_HTTP_PROXY") ?? readEnv(env, "HTTP_PROXY");
+  const https = readEnv(env, "CYRENE_SANDBOX_HTTPS_PROXY") ?? readEnv(env, "HTTPS_PROXY") ?? http;
+  const noProxy = readEnv(env, "CYRENE_SANDBOX_NO_PROXY") ?? readEnv(env, "NO_PROXY");
+  const parentProxy = http || https ? { http, https, noProxy } : undefined;
+  return {
+    allowedDomains: splitDomainList(env.CYRENE_SANDBOX_ALLOWED_DOMAINS),
+    deniedDomains: splitDomainList(env.CYRENE_SANDBOX_DENIED_DOMAINS),
+    ...(parentProxy ? { parentProxy } : {}),
+  };
+}
+
+function makeSandboxSessionKey(level: AgentFileAccessLevel, workspaceRoot: string, network: SandboxNetworkConfig): string {
+  return JSON.stringify({ level, workspaceRoot, network });
+}
+
+function buildSandboxConfig(level: AgentFileAccessLevel, workspaceRoot: string, network: SandboxNetworkConfig): SrtModule["SandboxRuntimeConfig"] {
   // 确保 allowWrite 目录存在（ACL grant 依赖）
   const filesystem = resolveSandboxSessionFilesystem(level, workspaceRoot);
   for (const writableRoot of filesystem.allowWrite) {
@@ -191,13 +228,14 @@ function buildSandboxConfig(level: AgentFileAccessLevel, workspaceRoot: string):
     }
   }
   const config: {
-    network: { allowedDomains: string[]; deniedDomains: string[] };
+    network: SandboxNetworkConfig;
     filesystem: typeof filesystem;
     windows?: { srtWin: { path: string } };
   } = {
     network: {
-      allowedDomains: [],
-      deniedDomains: [],
+      allowedDomains: [...network.allowedDomains],
+      deniedDomains: [...network.deniedDomains],
+      ...(network.parentProxy ? { parentProxy: { ...network.parentProxy } } : {}),
     },
     filesystem,
   };
@@ -214,14 +252,17 @@ function buildSandboxConfig(level: AgentFileAccessLevel, workspaceRoot: string):
  * 初始化 SandboxManager（装好之后调用）。
  * 不做安装，不做状态检查 — 调用方确保已 provisioned。
  */
-async function initSandboxManager(level: AgentFileAccessLevel, cwd: string): Promise<void> {
+async function initSandboxManager(level: AgentFileAccessLevel, cwd: string, network: SandboxNetworkConfig): Promise<void> {
   if (!srtModule) throw new Error("SRT module not loaded");
   // ensureSandboxReady 已确定可信根目录；这里不能再向上推断项目扩大范围。
   const workspaceRoot = path.resolve(cwd);
-  const config = buildSandboxConfig(level, workspaceRoot);
-  logger.info(LogTag.Runtime, `[Sandbox] initSandboxManager: cwd=${cwd} allowWrite=${config.filesystem.allowWrite.join(",")} srtWin=${config.windows?.srtWin.path ?? "(linux)"}`);
+  const config = buildSandboxConfig(level, workspaceRoot, network);
+  logger.info(
+    LogTag.Runtime,
+    `[Sandbox] initSandboxManager: cwd=${cwd} allowWrite=${config.filesystem.allowWrite.join(",")} allowDomains=${network.allowedDomains.length} denyDomains=${network.deniedDomains.length} parentProxy=${Boolean(network.parentProxy)} srtWin=${config.windows?.srtWin.path ?? "(linux)"}`,
+  );
   await srtModule.SandboxManager.initialize(config);
-  sandboxSessionKey = JSON.stringify({ level, workspaceRoot });
+  sandboxSessionKey = makeSandboxSessionKey(level, workspaceRoot, network);
   logger.info(LogTag.Runtime, "[Sandbox] SandboxManager.initialize completed");
 }
 
@@ -326,7 +367,8 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), trustedWor
   const workspaceRoot = trustedWorkspaceRoot
     ? fs.realpathSync.native(trustedWorkspaceRoot)
     : level === "project-read-only" ? detectProjectRoot(cwd) : path.resolve(cwd);
-  const desiredSessionKey = JSON.stringify({ level, workspaceRoot });
+  const network = resolveSandboxNetworkConfig();
+  const desiredSessionKey = makeSandboxSessionKey(level, workspaceRoot, network);
   if (sandboxReady && sandboxSessionKey === desiredSessionKey) {
     logger.info(LogTag.Runtime, "[Sandbox] ensureSandboxReady: already ready");
     return true;
@@ -336,7 +378,7 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), trustedWor
     return false;
   }
 
-  // 会话 key 变化（换工作区/档位）→ 恢复重试预算，重新给初始化机会
+  // 会话 key 变化（换工作区/档位/网络策略）→ 恢复重试预算
   if (lastFailedSessionKey !== null && lastFailedSessionKey !== desiredSessionKey) {
     ensureFailCount = 0;
     lastFailedSessionKey = null;
@@ -364,7 +406,7 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), trustedWor
         sandboxReady = false;
         sandboxSessionKey = null;
       }
-      await initSandboxManager(level, workspaceRoot);
+      await initSandboxManager(level, workspaceRoot, network);
       sandboxReady = true;
       ensureFailCount = 0;
       lastFailedSessionKey = null;
@@ -389,7 +431,7 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), trustedWor
       sandboxReady = false;
       sandboxSessionKey = null;
     }
-    await initSandboxManager(level, workspaceRoot);
+    await initSandboxManager(level, workspaceRoot, network);
     sandboxReady = true;
     ensureFailCount = 0;
     lastFailedSessionKey = null;
