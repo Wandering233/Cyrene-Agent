@@ -495,6 +495,8 @@ CYRENE_SANDBOX_NO_PROXY=localhost,.internal.example.com
 
 2026-11-29，[局部叠加与置顶/沙箱 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46192387414)在提交 `7f4777d4` 上通过。`node` 通过 7,154 项测试（37 项跳过）、三项类型检查和 18 项产物回归；`native` 通过 53 项 Rust 测试，构建两份宿主并校验 SHA-256。
 
+2026-11-29，[协议与更新器修复 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46196282791)在提交 `1901dbea` 上通过。`node` 通过 7,163 项测试（37 项跳过）、三项类型检查和 18 项产物回归；`native` 通过 57 项 Rust 测试，构建两份宿主并校验 SHA-256。
+
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
 | QA-01 | ✅ | 宿主集成测试 | 隔离 Hyprland/QS 生命周期回归通过； 假宿主 ready/init/pointer/失败路径 + 真实宿主协议不匹配 e2e + alpha input region 单测；未做假 compositor | 已验（无假 compositor） | P0 |
