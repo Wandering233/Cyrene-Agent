@@ -4,11 +4,12 @@ import type { DownloadUpdateOptions } from "electron-updater/out/AppUpdater";
 import path from "node:path";
 import { AppImageTransaction, confirmAppImageHealth } from "./appimage-transaction";
 import { OVERLAY_HOST_VERSION } from "../pet-overlay/protocol";
+import { appImageRestartArguments } from "./appimage-restart-args";
 
 function transaction(target: string) {
   return new AppImageTransaction({ target, currentVersion: app.getVersion(), hostVersion: OVERLAY_HOST_VERSION,
     workerScript: path.join(process.resourcesPath, "bin/appimage-worker.py"),
-    restartArgs: process.argv.includes("--autostart") ? ["--autostart"] : [] });
+    restartArgs: appImageRestartArguments(process.argv) });
 }
 
 export class TransactionalAppImageUpdater extends AppImageUpdater {

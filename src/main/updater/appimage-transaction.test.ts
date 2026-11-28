@@ -34,16 +34,16 @@ async function waitForOldLaunch(target: string) {
   await wait(async () => (await readFile(log, "utf8")).split("\n").includes("old-started"));
 }
 function newImage(mode: "healthy" | "exit" | "hang", badVersion = false) {
-  return `#!/usr/bin/python3\nimport os,json,time\nfrom pathlib import Path\ns=Path(os.environ['CYRENE_UPDATE_STATE'])\nst=json.loads(s.read_text())\nPath(${JSON.stringify(path.join(directory,"new.pid"))}).write_text(str(os.getpid()))\n`
+  return `#!/usr/bin/python3\nimport os,json,sys,time\nfrom pathlib import Path\ns=Path(os.environ['CYRENE_UPDATE_STATE'])\nst=json.loads(s.read_text())\nPath(${JSON.stringify(path.join(directory,"new.pid"))}).write_text(str(os.getpid()))\nPath(${JSON.stringify(path.join(directory,"new.args"))}).write_text(json.dumps(sys.argv[1:]))\n`
     + (mode === "healthy" ? `p=s.parent/('health-'+st['token']+'.json')\nt=p.with_suffix('.tmp')\nt.write_text(json.dumps({'token':st['token'],'version':${badVersion ? "'9.9.9'" : "st['newVersion']"},'hostVersion':st['hostVersion']}))\nt.replace(p)\n` : "")
     + (mode === "exit" ? "raise SystemExit(7)\n" : "time.sleep(60)\n");
 }
-async function setup(mode: "healthy" | "exit" | "hang" = "healthy", badVersion = false) {
+async function setup(mode: "healthy" | "exit" | "hang" = "healthy", badVersion = false, restartArgs: string[] = []) {
   const target = path.join(directory, "Cyrene custom.AppImage");
   const installer = path.join(directory, "download.AppImage");
   await executable(target, oldImage()); await executable(installer, newImage(mode,badVersion));
   const owner = await parent();
-  const transaction = new AppImageTransaction({target,currentVersion:"1.0.0",hostVersion:"0.1.5",workerScript,parentPid:owner.pid,healthTimeoutMs:800});
+  const transaction = new AppImageTransaction({target,currentVersion:"1.0.0",hostVersion:"0.1.5",workerScript,parentPid:owner.pid,healthTimeoutMs:800,restartArgs});
   transactions.push(transaction);
   return {target,installer,owner,transaction,body:await readFile(installer,"utf8")};
 }
@@ -70,6 +70,14 @@ afterEach(async () => {
 });
 
 describe.skipIf(process.platform !== "linux")("AppImage 文件与进程事务", () => {
+  it("更新重启保留 profile、密码存储和 Wayland 启动参数", async () => {
+    const restartArgs = ["--password-store=gnome-libsecret", "--user-data-dir", "/tmp/Cyrene Profile", "--ozone-platform", "wayland"];
+    const c = await setup("healthy", false, restartArgs);
+    await install(c);
+    await waitForWorkerExit(c.target);
+    expect(JSON.parse(await readFile(path.join(directory, "new.args"), "utf8"))).toEqual(restartArgs);
+  }, 15000);
+
   it("健康确认后固定路径保留新版本，并保留上一版和结果记录", async () => {
     const c=await setup();await install(c);
     await waitForWorkerExit(c.target);

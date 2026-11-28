@@ -83,6 +83,11 @@ def load_state(file):
     for field in ("oldSha512", "newSha512"):
         if not re.fullmatch(r"[a-f0-9]{128}", state.get(field, "")):
             raise ValueError("Invalid update checksum")
+    restart_args = state.get("restartArgs")
+    if (not isinstance(restart_args, list) or len(restart_args) > 32
+            or any(not isinstance(argument, str) or not argument or len(argument) > 8192
+                   or "\0" in argument for argument in restart_args)):
+        raise ValueError("Invalid restart arguments")
     return state, directory, target
 
 

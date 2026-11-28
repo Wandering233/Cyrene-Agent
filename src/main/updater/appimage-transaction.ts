@@ -67,6 +67,8 @@ export async function readAppImageJournal(target: string): Promise<AppImageJourn
     const state = JSON.parse(await readFile(file, "utf8")) as AppImageJournal;
     if (state.schema !== 1 || state.target !== target || !/^[a-f0-9]{64}$/.test(state.token)
       || !/^[a-f0-9]{128}$/.test(state.oldSha512) || !/^[a-f0-9]{128}$/.test(state.newSha512)
+      || !Array.isArray(state.restartArgs) || state.restartArgs.length > 32
+      || state.restartArgs.some((argument) => typeof argument !== "string" || !argument || argument.length > 8192 || argument.includes("\0"))
       || state.stage !== path.join(directory, `stage-${state.token}.AppImage`)
       || state.backup !== path.join(directory, `backup-${state.token}.AppImage`)) throw new Error("APPIMAGE_UPDATE_INVALID_JOURNAL");
     return state;
