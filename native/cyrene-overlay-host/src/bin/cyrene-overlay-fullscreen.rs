@@ -1,10 +1,10 @@
 //! Fullscreen transparent overlay fallback for compositors without
 //! wlr-layer-shell (notably GNOME/Mutter).
 //!
-//! A standard xdg_toplevel is made fullscreen on one output. The surface is a
-//! transparent full-output shm buffer; the pet frame is copied into it at
-//! (x, y), and the input region is restricted to the pet's alpha shape. This
-//! gives positioning, always-on-top (fullscreen stacking) and click-through
+//! A standard xdg_toplevel is made fullscreen on one output. The parent surface
+//! stays transparent and hosts a pet-sized subsurface, so animation frames no
+//! longer copy across a full-output shm buffer. The pet's alpha input region
+//! gives positioning and click-through; the transparent parent rejects input
 //! without any layer-shell extension.
 
 #[path = "../alpha.rs"]
@@ -38,8 +38,8 @@ use protocol::{Control, FrameHeader, HostEvent, PointerEventName};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_output, delegate_pointer, delegate_registry,
-    delegate_relative_pointer, delegate_seat, delegate_shm, delegate_touch, delegate_xdg_shell,
-    delegate_xdg_window,
+    delegate_relative_pointer, delegate_seat, delegate_shm, delegate_subcompositor, delegate_touch,
+    delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -60,19 +60,26 @@ use smithay_client_toolkit::{
         Shm, ShmHandler,
         slot::{Buffer, SlotPool},
     },
+    subcompositor::SubcompositorState,
 };
 use tracing::{info, warn};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
     globals::registry_queue_init,
-    protocol::{wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_surface, wl_touch::WlTouch},
+    protocol::{
+        wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_subsurface::WlSubsurface, wl_surface,
+        wl_touch::WlTouch,
+    },
 };
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
 
 const PROTOCOL_VERSION: u32 = 1;
 const ALPHA_THRESHOLD: u8 = 10;
 const REGION_CELL: u32 = 4;
-const BUFFER_COUNT: usize = 2;
+const FULL_BUFFER_COUNT: usize = 2;
+const TRANSPARENT_PARENT_BUFFER_COUNT: usize = 1;
+const PET_BUFFER_COUNT: usize = 2;
+const LEGACY_FULL_BUFFER_ENV: &str = "CYRENE_FULLSCREEN_LEGACY_FULL_BUFFER";
 
 #[derive(Clone)]
 struct EventWriter {
@@ -187,6 +194,35 @@ fn run(reader: UnixStream, writer: EventWriter) -> Result<()> {
     window.set_fullscreen(None);
     window.commit();
 
+    let requested_subsurface = env::var_os(LEGACY_FULL_BUFFER_ENV).is_none();
+    let (pet_subsurface, pet_surface) = if requested_subsurface {
+        match SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh) {
+            Ok(subcompositor) => {
+                let (subsurface, surface) = subcompositor.create_subsurface(window.wl_surface().clone(), &qh);
+                subsurface.set_sync();
+                (Some(subsurface), Some(surface))
+            }
+            Err(err) => {
+                warn!("wl_subcompositor unavailable; using the full-buffer fallback: {err}");
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+    let use_subsurface = pet_surface.is_some();
+    if let Some(surface) = pet_surface.as_ref() {
+        // The child owns the alpha-shaped input region. The transparent parent
+        // must never grab input outside the pet.
+        let child_empty = compositor.wl_compositor().create_region(&qh, ());
+        surface.set_input_region(Some(&child_empty));
+        child_empty.destroy();
+        let parent_empty = compositor.wl_compositor().create_region(&qh, ());
+        window.wl_surface().set_input_region(Some(&parent_empty));
+        parent_empty.destroy();
+        surface.commit();
+    }
+
     let mut event_loop = EventLoop::<State>::try_new()?;
     let signal = event_loop.get_signal();
     let (sender, channel) = channel::<Inbound>();
@@ -201,8 +237,14 @@ fn run(reader: UnixStream, writer: EventWriter) -> Result<()> {
         qh,
         compositor,
         window,
+        use_subsurface,
+        pet_subsurface,
+        pet_surface,
         pool: None,
         buffers: Vec::new(),
+        pet_pool: None,
+        pet_buffers: Vec::new(),
+        pet_pool_size: None,
         screen_w: 0,
         screen_h: 0,
         pet_w: 400,
@@ -213,12 +255,15 @@ fn run(reader: UnixStream, writer: EventWriter) -> Result<()> {
         visible: false,
         latest: None,
         last_pet: None,
+        last_attached_seq: None,
+        parent_mapped: false,
         pointer: None,
         themed_pointer: None,
         cursor: "default".into(),
         pointer_focused: false,
         touch: None,
         touch_input: touch_input::TouchInput::default(),
+        touch_surface_offset: None,
         relative_pointer: None,
         drag: None,
         writer,
@@ -250,6 +295,65 @@ fn run(reader: UnixStream, writer: EventWriter) -> Result<()> {
     Ok(())
 }
 
+fn copy_frame_to_local_buffer(
+    canvas: &mut [u8],
+    pixels: &[u8],
+    row_bytes: usize,
+    height: usize,
+    source_stride: usize,
+) -> bool {
+    let Some(buffer_len) = row_bytes.checked_mul(height) else { return false };
+    let Some(source_len) = source_stride.checked_mul(height) else { return false };
+    if row_bytes == 0 || source_stride < row_bytes || canvas.len() < buffer_len || pixels.len() < source_len {
+        return false;
+    }
+    canvas[..buffer_len].fill(0);
+    for row in 0..height {
+        let source = &pixels[row * source_stride..row * source_stride + row_bytes];
+        let destination = &mut canvas[row * row_bytes..(row + 1) * row_bytes];
+        destination.copy_from_slice(source);
+    }
+    true
+}
+
+fn pooled_buffer_bytes(width: u32, height: u32, count: usize) -> Option<usize> {
+    let stride = (width as usize).checked_mul(4)?;
+    let len = stride.checked_mul(height as usize)?;
+    (len.checked_add(63)? & !63usize).checked_mul(count)
+}
+
+fn clip_rect(rect: Rect, width: u32, height: u32) -> Option<Rect> {
+    let left = rect.x.max(0);
+    let top = rect.y.max(0);
+    let right = (rect.x as i64 + rect.width as i64).min(width as i64);
+    let bottom = (rect.y as i64 + rect.height as i64).min(height as i64);
+    if right <= left as i64 || bottom <= top as i64 {
+        None
+    } else {
+        Some(Rect {
+            x: left,
+            y: top,
+            width: (right - left as i64) as i32,
+            height: (bottom - top as i64) as i32,
+        })
+    }
+}
+
+fn surface_position_offset(
+    is_parent: bool,
+    is_pet: bool,
+    pet_x: i32,
+    pet_y: i32,
+) -> Option<(f64, f64)> {
+    if is_parent {
+        Some((0.0, 0.0))
+    } else if is_pet {
+        Some((pet_x as f64, pet_y as f64))
+    } else {
+        None
+    }
+}
+
 struct State {
     connection: Connection,
     registry_state: RegistryState,
@@ -260,8 +364,14 @@ struct State {
     qh: QueueHandle<State>,
     compositor: CompositorState,
     window: Window,
+    use_subsurface: bool,
+    pet_subsurface: Option<WlSubsurface>,
+    pet_surface: Option<wl_surface::WlSurface>,
     pool: Option<SlotPool>,
     buffers: Vec<Buffer>,
+    pet_pool: Option<SlotPool>,
+    pet_buffers: Vec<Buffer>,
+    pet_pool_size: Option<(u32, u32)>,
     screen_w: u32,
     screen_h: u32,
     pet_w: u32,
@@ -272,12 +382,15 @@ struct State {
     visible: bool,
     latest: Option<(FrameHeader, Vec<u8>)>,
     last_pet: Option<Rect>,
+    last_attached_seq: Option<u64>,
+    parent_mapped: bool,
     pointer: Option<wl_pointer::WlPointer>,
     themed_pointer: Option<ThemedPointer>,
     cursor: String,
     pointer_focused: bool,
     touch: Option<WlTouch>,
     touch_input: touch_input::TouchInput,
+    touch_surface_offset: Option<(f64, f64)>,
     relative_pointer: Option<ZwpRelativePointerV1>,
     drag: Option<Drag>,
     writer: EventWriter,
@@ -296,6 +409,20 @@ struct Drag {
     accum_x: f64,
     accum_y: f64,
     started: bool,
+}
+
+fn apply_input_rects(
+    compositor: &CompositorState,
+    qh: &QueueHandle<State>,
+    surface: &wl_surface::WlSurface,
+    rects: Vec<Rect>,
+) {
+    let region = compositor.wl_compositor().create_region(qh, ());
+    for rect in &rects {
+        region.add(rect.x, rect.y, rect.width, rect.height);
+    }
+    surface.set_input_region(Some(&region));
+    region.destroy();
 }
 
 impl State {
@@ -360,6 +487,7 @@ impl State {
                 self.pet_w = width.max(1);
                 self.pet_h = height.max(1);
                 self.latest = None;
+                self.last_attached_seq = None;
                 self.redraw();
             }
             Control::Move { x, y } => {
@@ -372,14 +500,30 @@ impl State {
             Control::Show => {
                 self.visible = true;
                 self.redraw();
+                if !self.use_subsurface {
+                    // The legacy path unmaps the parent when hidden. Reassert
+                    // fullscreen after remapping instead of leaving a tiled window.
+                    self.fullscreen_requested = true;
+                    self.window.set_fullscreen(self.output.as_ref());
+                    self.window.commit();
+                }
             }
             Control::Hide => {
                 self.cancel_touch();
                 self.cancel_drag();
                 self.pointer_focused = false;
                 self.visible = false;
-                self.window.wl_surface().attach(None, 0, 0);
-                self.window.commit();
+                if self.use_subsurface {
+                    self.clear_pet_surface();
+                    apply_input_rects(&self.compositor, &self.qh, self.window.wl_surface(), Vec::new());
+                    if let Some(surface) = self.pet_surface.as_ref() {
+                        apply_input_rects(&self.compositor, &self.qh, surface, Vec::new());
+                    }
+                    self.window.commit();
+                } else {
+                    self.window.wl_surface().attach(None, 0, 0);
+                    self.window.commit();
+                }
             }
             Control::Interactive { .. } | Control::Layer { .. } => {}
             Control::Cursor { cursor } => {
@@ -449,18 +593,19 @@ impl State {
     }
 
     fn ensure_pool(&mut self) {
-        if self.pool.is_some() && self.screen_w > 0 && self.screen_h > 0 {
+        if self.pool.is_some() && !self.buffers.is_empty() && self.screen_w > 0 && self.screen_h > 0 {
             return;
         }
         let stride = self.screen_w as usize * 4;
         if stride == 0 || self.screen_h == 0 {
             return;
         }
-        let len = stride * self.screen_h as usize;
-        match SlotPool::new(len * BUFFER_COUNT, &self.shm) {
+        let count = if self.use_subsurface { TRANSPARENT_PARENT_BUFFER_COUNT } else { FULL_BUFFER_COUNT };
+        let Some(pool_len) = pooled_buffer_bytes(self.screen_w, self.screen_h, count) else { return; };
+        match SlotPool::new(pool_len, &self.shm) {
             Ok(mut pool) => {
-                let mut buffers = Vec::with_capacity(BUFFER_COUNT);
-                for _ in 0..BUFFER_COUNT {
+                let mut buffers = Vec::with_capacity(count);
+                for _ in 0..count {
                     match pool.create_buffer(
                         self.screen_w as i32,
                         self.screen_h as i32,
@@ -481,8 +626,94 @@ impl State {
         }
     }
 
+    fn ensure_pet_pool(&mut self) -> bool {
+        let size = (self.pet_w, self.pet_h);
+        if self.pet_pool.is_some() && !self.pet_buffers.is_empty() && self.pet_pool_size == Some(size) {
+            return true;
+        }
+        // Keep each active buffer alive until release, but use independent
+        // storage for the new dimensions.
+        self.pet_buffers.clear();
+        self.pet_pool = None;
+        self.pet_pool_size = None;
+
+        let stride = self.pet_w as usize * 4;
+        let Some(pool_len) = pooled_buffer_bytes(self.pet_w, self.pet_h, PET_BUFFER_COUNT) else { return false; };
+        if pool_len == 0 { return false; }
+        match SlotPool::new(pool_len, &self.shm) {
+            Ok(mut pool) => {
+                let mut buffers = Vec::with_capacity(PET_BUFFER_COUNT);
+                for _ in 0..PET_BUFFER_COUNT {
+                    match pool.create_buffer(self.pet_w as i32, self.pet_h as i32, stride as i32, wl_shm::Format::Argb8888) {
+                        Ok((buffer, _)) => buffers.push(buffer),
+                        Err(err) => { warn!("pet buffer: {err}"); return false; }
+                    }
+                }
+                self.pet_buffers = buffers;
+                self.pet_pool = Some(pool);
+                self.pet_pool_size = Some(size);
+                true
+            }
+            Err(err) => { warn!("pet pool: {err}"); false }
+        }
+    }
+
+    fn map_parent_surface(&mut self) {
+        if self.parent_mapped || self.screen_w == 0 || self.screen_h == 0 { return; }
+        self.ensure_pool();
+        let Some(pool) = self.pool.as_mut() else { return; };
+        for buffer in &self.buffers {
+            if let Some(canvas) = pool.canvas(buffer) { canvas.fill(0); }
+            if buffer.attach_to(self.window.wl_surface()).is_ok() {
+                self.window.wl_surface().damage_buffer(0, 0, self.screen_w as i32, self.screen_h as i32);
+                if !self.fullscreen_requested {
+                    self.fullscreen_requested = true;
+                    self.window.set_fullscreen(self.output.as_ref());
+                }
+                self.window.commit();
+                self.parent_mapped = true;
+                return;
+            }
+        }
+    }
+
+    fn clear_pet_surface(&mut self) {
+        self.last_attached_seq = None;
+        let Some(surface) = self.pet_surface.as_ref() else { return; };
+        surface.attach(None, 0, 0);
+        surface.commit();
+    }
+
+    fn attach_pet_frame(&mut self) -> bool {
+        if !self.ensure_pet_pool() { return false; }
+        let Some((header, pixels)) = self.latest.as_ref() else { return false; };
+        let (seq, width, height, stride) = (header.seq, header.width, header.height, header.stride as usize);
+        let mut chosen = None;
+        for (index, buffer) in self.pet_buffers.iter().enumerate() {
+            if self.pet_pool.as_mut().and_then(|pool| pool.canvas(buffer)).is_some() {
+                chosen = Some(index);
+                break;
+            }
+        }
+        let Some(index) = chosen else { return false; };
+        let Some(canvas) = self.pet_pool.as_mut().and_then(|pool| pool.canvas(&self.pet_buffers[index])) else { return false; };
+        if !copy_frame_to_local_buffer(canvas, pixels, width as usize * 4, height as usize, stride) {
+            return false;
+        }
+        let Some(surface) = self.pet_surface.as_ref() else { return false; };
+        if self.pet_buffers[index].attach_to(surface).is_err() { return false; }
+        surface.damage_buffer(0, 0, width as i32, height as i32);
+        surface.commit();
+        self.last_attached_seq = Some(seq);
+        true
+    }
+
     fn redraw(&mut self) {
         if !self.visible || self.screen_w == 0 || self.screen_h == 0 {
+            return;
+        }
+        if self.use_subsurface {
+            self.redraw_subsurface();
             return;
         }
         self.ensure_pool();
@@ -505,6 +736,7 @@ impl State {
             width: self.pet_w as i32,
             height: self.pet_h as i32,
         };
+        let old_pet = self.last_pet;
         let mut chosen: Option<&Buffer> = None;
         for buffer in &self.buffers {
             if pool.canvas(buffer).is_some() {
@@ -517,7 +749,7 @@ impl State {
             return;
         };
         // Clear the previous pet area (full-output buffer starts transparent).
-        if let Some(old) = self.last_pet {
+        if let Some(old) = old_pet {
             for row in 0..old.height.max(0) as usize {
                 let y = old.y as usize + row;
                 if y >= self.screen_h as usize {
@@ -561,13 +793,14 @@ impl State {
             }
         }
         self.last_pet = Some(pet_rect);
+        apply_input_rects(&self.compositor, &self.qh, self.window.wl_surface(), rects);
         buffer.attach_to(self.window.wl_surface()).ok();
-        self.window.wl_surface().damage_buffer(
-            pet_rect.x.max(0),
-            pet_rect.y.max(0),
-            pet_rect.width,
-            pet_rect.height,
-        );
+        if let Some(old) = old_pet.and_then(|rect| clip_rect(rect, self.screen_w, self.screen_h)) {
+            self.window.wl_surface().damage_buffer(old.x, old.y, old.width, old.height);
+        }
+        if let Some(new) = clip_rect(pet_rect, self.screen_w, self.screen_h) {
+            self.window.wl_surface().damage_buffer(new.x, new.y, new.width, new.height);
+        }
         self.window.commit();
         if !self.fullscreen_requested {
             // Some compositors only honour fullscreen once the surface has a
@@ -578,7 +811,42 @@ impl State {
             self.window.commit();
         }
         let _ = (header, pixels);
-        self.apply_input_rects(rects);
+    }
+
+    fn redraw_subsurface(&mut self) {
+        self.map_parent_surface();
+        let Some((rects, seq)) = self.latest.as_ref().map(|(header, pixels)| {
+            let rects = alpha_rects(
+                pixels,
+                header.width,
+                header.height,
+                header.stride as usize,
+                ALPHA_THRESHOLD,
+                REGION_CELL,
+            );
+            (rects, header.seq)
+        }) else {
+            self.clear_pet_surface();
+            apply_input_rects(&self.compositor, &self.qh, self.window.wl_surface(), Vec::new());
+            if let Some(surface) = self.pet_surface.as_ref() {
+                apply_input_rects(&self.compositor, &self.qh, surface, Vec::new());
+            }
+            self.window.commit();
+            return;
+        };
+        apply_input_rects(&self.compositor, &self.qh, self.window.wl_surface(), Vec::new());
+        if let Some(surface) = self.pet_surface.as_ref() {
+            apply_input_rects(&self.compositor, &self.qh, surface, rects);
+        }
+        if self.last_attached_seq != Some(seq) {
+            let _ = self.attach_pet_frame();
+        }
+        if let Some(subsurface) = self.pet_subsurface.as_ref() {
+            subsurface.set_position(self.x, self.y);
+        }
+        // set_position and the input region update are parent-surface state.
+        // The synchronized child commit is applied by this same commit.
+        self.window.commit();
     }
 
     fn send_touch(&self, event: touch_input::TouchEvent, time: Option<u32>) {
@@ -594,6 +862,7 @@ impl State {
 
     fn cancel_touch(&mut self) {
         if let Some(event) = self.touch_input.cancel() { self.send_touch(event, None); }
+        self.touch_surface_offset = None;
     }
 
     fn cancel_drag(&mut self) {
@@ -601,15 +870,6 @@ impl State {
             self.send_pointer(PointerEventName::Cancel, self.x as f64, self.y as f64, Some(drag.button), None);
             if drag.started { self.writer.send(&HostEvent::Drag { phase: protocol::DragPhase::End, x: self.x, y: self.y }); }
         }
-    }
-
-    fn apply_input_rects(&mut self, rects: Vec<Rect>) {
-        let region = self.compositor.wl_compositor().create_region(&self.qh, ());
-        for r in &rects {
-            region.add(r.x, r.y, r.width, r.height);
-        }
-        self.window.wl_surface().set_input_region(Some(&region));
-        region.destroy();
     }
 
     fn send_pointer(
@@ -629,6 +889,20 @@ impl State {
             delta_x: None,
             delta_y: None,
         });
+    }
+
+    fn parent_position_for_surface(
+        &self,
+        surface: &wl_surface::WlSurface,
+        position: (f64, f64),
+    ) -> Option<(f64, f64)> {
+        let offset = surface_position_offset(
+            surface == self.window.wl_surface(),
+            self.pet_surface.as_ref().is_some_and(|pet| pet == surface),
+            self.x,
+            self.y,
+        )?;
+        Some((position.0 + offset.0, position.1 + offset.1))
     }
 
     fn stop(&mut self) {
@@ -706,18 +980,30 @@ impl WindowHandler for State {
         self.buffers.clear();
         self.pool = None;
         self.last_pet = None;
-        self.ensure_pool();
-        if let Some(pool) = self.pool.as_mut() {
-            if let Some(buffer) = self.buffers.first() {
-                // Ensure a transparent frame maps the fullscreen surface.
-                if let Some(canvas) = pool.canvas(buffer) {
-                    canvas.fill(0);
+        self.parent_mapped = false;
+        if self.use_subsurface {
+            self.map_parent_surface();
+            if !self.visible {
+                apply_input_rects(&self.compositor, &self.qh, self.window.wl_surface(), Vec::new());
+                if let Some(surface) = self.pet_surface.as_ref() {
+                    apply_input_rects(&self.compositor, &self.qh, surface, Vec::new());
                 }
-                let _ = buffer.attach_to(self.window.wl_surface());
-                self.window
-                    .wl_surface()
-                    .damage_buffer(0, 0, width as i32, height as i32);
                 self.window.commit();
+            }
+        } else {
+            self.ensure_pool();
+            if let Some(pool) = self.pool.as_mut() {
+                if let Some(buffer) = self.buffers.first() {
+                    // Ensure a transparent frame maps the fullscreen surface.
+                    if let Some(canvas) = pool.canvas(buffer) {
+                        canvas.fill(0);
+                    }
+                    let _ = buffer.attach_to(self.window.wl_surface());
+                    self.window
+                        .wl_surface()
+                        .damage_buffer(0, 0, width as i32, height as i32);
+                    self.window.commit();
+                }
             }
         }
         self.clamp();
@@ -791,10 +1077,7 @@ impl PointerHandler for State {
         events: &[PointerEvent],
     ) {
         for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
-            }
-            let (x, y) = event.position;
+            let Some((x, y)) = self.parent_position_for_surface(&event.surface, event.position) else { continue; };
             match event.kind {
                 PointerEventKind::Enter { .. } => {
                     self.pointer_focused = true;
@@ -868,14 +1151,24 @@ impl PointerHandler for State {
 impl TouchHandler for State {
     fn down(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32,
         time: u32, surface: wl_surface::WlSurface, id: i32, position: (f64, f64)) {
-        if !self.visible || &surface != self.window.wl_surface() { return; }
-        if let Some(event) = self.touch_input.down(id, position) { self.send_touch(event, Some(time)); }
+        if !self.visible { return; }
+        let Some(offset) = self.parent_position_for_surface(&surface, (0.0, 0.0)) else { return; };
+        if let Some(event) = self.touch_input.down(id, (position.0 + offset.0, position.1 + offset.1)) {
+            self.touch_surface_offset = Some(offset);
+            self.send_touch(event, Some(time));
+        }
     }
     fn up(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, time: u32, id: i32) {
-        if let Some(event) = self.touch_input.up(id) { self.send_touch(event, Some(time)); }
+        if let Some(event) = self.touch_input.up(id) {
+            self.send_touch(event, Some(time));
+            self.touch_surface_offset = None;
+        }
     }
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, time: u32, id: i32, position: (f64, f64)) {
-        if let Some(event) = self.touch_input.motion(id, position) { self.send_touch(event, Some(time)); }
+        let offset = self.touch_surface_offset.unwrap_or((0.0, 0.0));
+        if let Some(event) = self.touch_input.motion(id, (position.0 + offset.0, position.1 + offset.1)) {
+            self.send_touch(event, Some(time));
+        }
     }
     fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch) { self.cancel_touch(); }
     fn shape(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: i32, _: f64, _: f64) {}
@@ -950,6 +1243,56 @@ delegate_seat!(State);
 delegate_pointer!(State);
 delegate_touch!(State);
 delegate_relative_pointer!(State);
+delegate_subcompositor!(State);
 delegate_xdg_shell!(State);
 delegate_xdg_window!(State);
 delegate_registry!(State);
+
+#[cfg(test)]
+mod local_buffer_tests {
+    use super::{Rect, clip_rect, copy_frame_to_local_buffer, pooled_buffer_bytes, surface_position_offset};
+
+    #[test]
+    fn copies_only_frame_rows_and_discards_source_padding() {
+        let source = [1, 2, 3, 4, 5, 6, 7, 8, 99, 99, 99, 99, 9, 10, 11, 12, 13, 14, 15, 16, 99, 99, 99, 99];
+        let mut destination = [0xaa; 16];
+        assert!(copy_frame_to_local_buffer(&mut destination, &source, 8, 2, 12));
+        assert_eq!(destination, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    }
+
+    #[test]
+    fn replacement_frame_overwrites_the_entire_local_buffer() {
+        let mut destination = [0xff; 4];
+        assert!(copy_frame_to_local_buffer(&mut destination, &[1, 2, 3, 4], 4, 1, 4));
+        assert_eq!(destination, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn rejects_short_stride_payload_or_canvas_before_writing() {
+        let mut destination = [0x55; 8];
+        assert!(!copy_frame_to_local_buffer(&mut destination, &[0; 8], 8, 1, 4));
+        assert!(!copy_frame_to_local_buffer(&mut destination, &[0; 7], 8, 1, 8));
+        assert!(!copy_frame_to_local_buffer(&mut destination[..4], &[0; 8], 8, 1, 8));
+        assert_eq!(destination, [0x55; 8]);
+    }
+
+    #[test]
+    fn parent_and_pet_surface_coordinates_translate_to_one_origin() {
+        assert_eq!(surface_position_offset(true, false, 500, 300), Some((0.0, 0.0)));
+        assert_eq!(surface_position_offset(false, true, 500, 300), Some((500.0, 300.0)));
+        assert_eq!(surface_position_offset(false, false, 500, 300), None);
+    }
+
+    #[test]
+    fn pool_length_is_aligned_before_slot_allocation() {
+        assert_eq!(pooled_buffer_bytes(60, 70, 2), Some(33_664));
+        assert_eq!(pooled_buffer_bytes(0, 70, 2), Some(0));
+        assert_eq!(pooled_buffer_bytes(u32::MAX, u32::MAX, 2), None);
+    }
+
+    #[test]
+    fn legacy_damage_rectangles_are_clipped_to_the_output() {
+        assert_eq!(clip_rect(Rect { x: -4, y: 2, width: 8, height: 10 }, 10, 10), Some(Rect { x: 0, y: 2, width: 4, height: 8 }));
+        assert_eq!(clip_rect(Rect { x: 20, y: 2, width: 8, height: 10 }, 10, 10), None);
+    }
+}
