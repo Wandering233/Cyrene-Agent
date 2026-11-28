@@ -6,7 +6,7 @@
 
 使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.1 / Electron 44.7.2 / x64**；其他桌面及 X11 不验，SRT 网络 allowlist、DNS 和代理继续暂缓。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
 
-86 项中 **68 项完成、6 项部分完成、7 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
+86 项中 **69 项完成、6 项部分完成、6 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
 
 本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。这不能替代界面正常和输入可用的验证。当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1，没有 Cyrene overlay；PATH 缺少 socat。
 
@@ -69,6 +69,8 @@ node dist/cli/index.js control ping
 ```
 
 需要全局 `cyrene` 时执行 `pnpm link --global`。托盘“提醒中心”或 `show-notifications` 主动打开可聚焦窗口，支持 Tab/Enter/Space/Escape；后台 Toast 保持非聚焦。外观设置的截图快捷键可录制、输入、应用及启用/禁用；录制期间暂停绑定，取消恢复，冲突或拒绝授权保留旧配置。
+
+Linux 后台提醒在没有应用窗口聚焦且自定义 toast 尚未显示时，会额外发送原生桌面通知；点击和业务结算分别通过 activation broker 或关闭对应通知处理。实测 QS 收到 Electron `Notify` 并发出 `ActionInvoked(id, "default")`，Electron 回调执行并显示目标窗口。该路径没有收到 `ActivationToken`，compositor 未授予焦点，FOCUS-01 继续单独处理 activation token。
 
 桌宠右键的“键盘菜单”、托盘“桌宠菜单（键盘）”或 `show-pet-menu` 打开独立普通窗口。Tab/方向键选择，Enter/Space 执行设置、隐藏桌宠或退出；Esc 和失焦关闭。菜单只有固定动作，没有文本输入；桌宠 layer 继续不接收键盘焦点。
 
@@ -431,7 +433,7 @@ hyprctl -j layers
 | FOCUS-01 | ❌ | `xdg-activation` 支持 | 只有应用内 activation broker | 获取/使用 activation token | P0 |
 | FOCUS-02 | ✅ | 后台主动弹窗焦点 | Toast overlay 非聚焦、不抢焦点；点击激活聊天；未用 xdg-activation token | 已验（不抢焦点策略） | P0 |
 | FOCUS-03 | ✅ | 第二实例激活 | 实机第二实例退出后，第一实例打开聊天窗（`昔涟 · 聊天（React）`） | 已验 | P1 |
-| FOCUS-04 | ❌ | 通知动作打开窗口 | 未验证 | `org.freedesktop.Notifications` action | P2 |
+| FOCUS-04 | ✅ | 通知动作打开窗口 | 后台原生通知经 `ActionInvoked(default)` 回调显示目标窗口；结算/超时关闭对应通知 | Hyprland QS 通知服务 | P2 |
 
 ### 平台集成
 
@@ -500,7 +502,7 @@ Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运�
 | OVL-20 | 指针主题回退已验；继续真实触控/笔与拖动手势 | 真实触屏取消/多点、tablet-v2、触控笔；菜单无需 IME 输入 |
 | OVL-02 | 全屏透明父 surface + 宠物局部 subsurface/viewporter | 先补像素/坐标/缩放/input region，再与旧全屏 buffer 对比；异常可回退 |
 | OVL-14 | 先核对 Electron shared texture 的 Linux handle/fence，再导入 DMA-BUF | GPU/驱动矩阵、释放回执、帧同步和 CPU 回退 |
-| FOCUS-01/04 | activation token / 系统通知 action 接入 activation broker | 用户动作激活，后台不抢焦点；通知服务实测 |
+| FOCUS-01 | 接入 `xdg-activation` token 并传给 activation broker | 通知/托盘用户动作后获得焦点；后台触发不抢焦点 |
 | UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
 | UPD-02 | 先确定新版本号和 tag；获得发布授权后再推送 tag，或从 tag 手动勾选发布 | 在 fork 核对 Release 中的 AppImage、tar.gz、更新元数据及实际下载升级 |
 | OVL-24/26 | arm64 工具链与目标机；旧 glibc 环境内重构建宿主/AppImage | 架构和动态依赖/运行兼容性，Arch 包不能代替旧发行版验收 |

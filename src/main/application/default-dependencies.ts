@@ -1,6 +1,7 @@
 import { withAccessibleToastWindow } from "../toast/toast-accessibility";
 import { setNotificationsControlHandler, setPetMenuControlHandler } from "../control/control-server";
 import { registerClipboardIpc } from "../clipboard/clipboard-ipc";
+import { createSystemNotifier } from "../linux/system-notification";
 import { createPetMenuWindow } from "../pet-overlay/pet-menu-window";
 import { disposeAllShellJobs } from "../orchestrator/tools/builtin-tools/shell-job-manager";
 import { closeConversationDatabases } from "../storage/conversation-database-client";
@@ -315,10 +316,12 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     .catch((error) => { if (readiness.getPhase() === "ready") console.warn("[AppImage] health confirmation failed:", error); });
   const activation = createWindowActivationBroker();
   const shutdown = createShutdownCoordinator({ readiness, timeoutMs: SHUTDOWN_TIMEOUT_MS });
+  const systemNotifier = process.platform === "linux" ? createSystemNotifier() : null;
   shutdown.register({ id: "shell-completion-dispatch", phase: "quiesce", dispose: disposeShellCompletionDispatch });
   shutdown.register({ id: "shell-jobs", phase: "stopLocalResources", dispose: disposeAllShellJobs });
   shutdown.register({ id: "conversation-database", phase: "closePersistence", dispose: closeConversationDatabases });
   shutdown.register({ id: "inactive-window-rules", phase: "stopLocalResources", dispose: disposeInactiveWindowRules });
+  if (systemNotifier) shutdown.register({ id: "system-notifications", phase: "stopLocalResources", dispose: () => systemNotifier.dispose() });
 
   // 注入应用图标路径 getter（窗口工厂统一读取，避免循环依赖）。
   // 必须在 shell 阶段之前注入：聊天窗口壳与托盘在 shell 阶段创建时就会读取，
@@ -899,6 +902,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
           window: toastWindowController,
           activate: (request) => { activation.request(request); },
           openTasksWindow: () => { void windowManager.openScheduledTasks(); },
+          notifySystem: systemNotifier ? (input) => systemNotifier.show(input) : undefined,
+          isAppFocused: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isFocused()),
           // 音效总开关：设置页可关；每次弹窗时读取，改动即时生效
           isSoundEnabled: () => loadGeneralSettings().toastSoundEnabled,
           shouldSuppressNotify: (event) => {
