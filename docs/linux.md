@@ -6,7 +6,7 @@
 
 使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.1 / Electron 44.7.2 / x64**；其他桌面及 X11 不验，SRT 网络 allowlist、DNS 和代理继续暂缓。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
 
-86 项目前为 **63 完成、9 部分完成、9 未完成、5 不适用**。“完成”按每项注明的验证范围计算；保留历史通过记录不代表当前最终包已完成交互复测。原测试期间确认 **26 次 Quickshell SIGSEGV**，隔离根因调查另有 7 次复现；完整 Caelestia 热插拔、真实设备和最终包完整业务交互仍待验证，详见下方崩溃记录。
+86 项中 **65 项完成、7 项部分完成、9 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
 
 本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。这不能替代界面正常和输入可用的验证。当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1，没有 Cyrene overlay；PATH 缺少 socat。
 
@@ -15,7 +15,7 @@
 需要 Node.js 24（本机 24.14.0）、pnpm 10.33.0、Rust stable 与 Wayland 会话。Arch Linux 系统依赖：
 
 ```bash
-sudo pacman -S --needed git bash mpv ffmpeg libsecret grim slurp bubblewrap socat ripgrep python
+sudo pacman -S --needed git bash mpv ffmpeg libsecret grim slurp bubblewrap socat ripgrep python pkgconf libxkbcommon
 pnpm install --frozen-lockfile
 pnpm run build:overlay-host
 pnpm run build
@@ -381,7 +381,7 @@ hyprctl -j layers
 | OVL-22 | ✅ | input region 精度/CPU | 大帧 >300k 像素使用 6px 网格、小帧 4px；600×750 全不透明帧区域计算单测 <50ms | 已验（自适应量化） | P2 |
 | OVL-23 | ✅ | 不可见时停止渲染 | 隐藏时帧流停止、offscreen 60→2fps；show 恢复 60 并补发最新帧；无锁屏/遮挡通知 | 已验（帧流停止） | P2 |
 | OVL-24 | ❌ | arm64/多架构 | 只构建当前 x64 | arm64 交叉构建/打包 | P1 |
-| OVL-25 | 🟡 | 宿主 CI/校验和 | 工作流监听 cyreneOnHyprland，构建 SHA256SUMS，本地命令通过 | 远程 CI 尚未运行 | P1 |
+| OVL-25 | ✅ | 宿主 CI/校验和 | fork 的 `native` 作业通过 47 项 Rust 测试，构建两份宿主并校验 SHA-256 | Ubuntu 24.04 x64 | P1 |
 | OVL-26 | ❌ | AppImage glibc/依赖兼容 | 本机 Arch 构建 | 旧发行版验证；libwayland 依赖声明 | P1 |
 | OVL-27 | ➖ | KDE/Sway/GNOME/多屏 E2E | 按用户要求不做跨 DE | 不适用 | P0 |
 
@@ -450,6 +450,8 @@ hyprctl -j layers
 
 首轮 [Linux / Wayland](https://github.com/Wandering233/Cyrene-Agent/actions/runs/44170049698) 失败：Ubuntu runner 缺少 `xkbcommon.pc`；QQ 测试在模块进入 `running` 前发入站消息，AppImage 测试在更新进程收尾前删除临时目录。已补齐构建依赖和测试同步。
 
+2026-11-28，[复跑](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46108923555)在提交 `05d9364a` 上通过。两项作业均执行到最后：`node` 通过三项类型检查、7,134 项测试（36 项跳过）和 17 项产物校验测试；`native` 通过 47 项 Rust 测试及两份可执行文件的摘要校验。
+
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
 | QA-01 | ✅ | 宿主集成测试 | 隔离 Hyprland/QS 生命周期回归通过； 假宿主 ready/init/pointer/失败路径 + 真实宿主协议不匹配 e2e + alpha input region 单测；未做假 compositor | 已验（无假 compositor） | P0 |
@@ -458,7 +460,7 @@ hyprctl -j layers
 | QA-04 | ✅ | 失败路径 | 新回归会捕获 QS crash/restart 与 Wayland 协议错误； fake host 覆盖：协议错、启动超时、二进制 spawn 失败、ready 前退出；0600/停止/清理 | 已验（Hyprland fake host） | P1 |
 | QA-05 | ✅ | 协议流/边界 | 两宿主共用 Decoder：有界行、分片/合并、截断、frame-before-init、seq 重复/倒序、尺寸/缩放验证、2000 例流 fuzz；真实宿主测试通过 | 当前协议测试已验；长期 fuzz 可增强 | P2 |
 | QA-06 | ✅ | 本地打包产物 | 当前 AppImage/tar.gz 摘要与 fork 更新源通过；较早包有启动/提醒窗口证据 | 当前最终包交互待复测；升级/旧发行版另列 | P1 |
-| QA-07 | 🟡 | Linux CI | 首轮已触发；修复 QQ IPC、AppImage 清理时序和宿主构建依赖 | 待 fork 重跑两项作业及产物校验 | P0 |
+| QA-07 | ✅ | Linux CI | fork 上同一提交的 `node` 和 `native` 均通过 | 包含产物校验测试；发布仍归 UPD-02 | P0 |
 | QA-08 | ✅ | 无障碍/减少动画 | 非聚焦 overlay 保留；托盘/CLI 主动打开提醒中心，真实普通窗口 Tab/Enter/Space/Escape 通过；reduced-motion/高对比保留 | 键盘提醒入口已验；桌宠菜单键盘/IME 另列 OVL-21 | P2 |
 
 ## 后续方案与顺序
@@ -474,8 +476,8 @@ hyprctl -j layers
 | OVL-14 | 先核对 Electron shared texture 的 Linux handle/fence，再导入 DMA-BUF | GPU/驱动矩阵、释放回执、帧同步和 CPU 回退 |
 | FOCUS-01/04 | activation token / 系统通知 action 接入 activation broker | 用户动作激活，后台不抢焦点；通知服务实测 |
 | WIN-05/06 | 分项探针检查剪贴板、对话框、拖放、密钥环、portal ScreenCast/desktopCapturer | 真实授权、失败/取消和重启恢复 |
-| UPD-05 | AppImage 文件事务/回滚已验；用正式两版本补整包健康和数据兼容测试 | FUSE AppImage 启动、真实健康信号、用户数据兼容；回滚不撤销 userData 迁移 |
-| UPD-02/OVL-25/QA-07 | 提交到 fork 后验证远程 CI，随后另行执行 release 工作流 | 远程 CI 与正式发布尚待验收，本地检查通过不等于已发版 |
+| UPD-05 | 在允许 FUSE 挂载的主机终端，用两版完整 AppImage、本地 feed 和临时用户目录测试 | 确认新版本启动、宿主校验、设置与会话仍可读取；启动失败时确认旧版恢复。回滚不撤销用户数据迁移 |
+| UPD-02 | 单独运行 release 工作流并检查 fork 上的发布资产 | 核对下载的 AppImage、tar.gz 和更新元数据 |
 | OVL-24/26 | arm64 工具链与目标机；旧 glibc 环境内重构建宿主/AppImage | 架构和动态依赖/运行兼容性，Arch 包不能代替旧发行版验收 |
 
 ## 开发检查
