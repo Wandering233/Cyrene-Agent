@@ -486,7 +486,7 @@ hyprctl -j layers
 
 Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运行只上传 `linux-release-preview-<sha>`，不会创建 Release；从 tag 手动发布也必须显式勾选。tag push 会发布，但先校验 `v*` 标签与 `package.json.version` 一致。发布前 dry-run 首次因干净 runner 没有 Electron 二进制失败，第二次又在 root 拥有的 SUID sandbox 上执行版本探针失败；工作流现会先运行 `pnpm rebuild electron`，再用 `--no-sandbox` 仅做版本探测。回归测试由 17 项增至 18 项。
 
-[最终 dry-run](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46166873263) 在提交 `951b37d4` 上完成 Linux 打包、产物校验和预览上传。分支路径的 tag 版本检查和 release 发布均为 skipped，fork 的 release 数量保持 0。预览产物约 1.60 GB，保留到 2026-12-05。tag 版本检查另以 `v1.3.7` 对当前 `package.json` 做本地验证，并由工作流解析测试覆盖。
+[最终包含剪贴板修复的 dry-run](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46181531313) 在提交 `c44eea70` 上完成 Linux 打包、产物校验和预览上传。分支路径的 tag 版本检查和 release 发布均为 skipped，fork 的 release 数量保持 0。预览产物约 1.60 GB，保留到 2026-12-05；旧预览产物已删除。tag 版本检查另以 `v1.3.7` 对当前 `package.json` 做本地验证，并由工作流解析测试覆盖。
 
 ## 后续方案与顺序
 
