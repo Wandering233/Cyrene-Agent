@@ -96,3 +96,19 @@ test("CI 触发与 Linux 更新配置使用当前 fork 分支", async () => {
   assert.deepEqual(config.linux.publish, publish);
   assert.equal(config.publish.owner, "Playa-Cyrene");
 });
+
+test("Linux 发布工作流在分支手动运行时不创建 release", async () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const workflow = parse(await readFile(path.join(repoRoot, ".github/workflows/release-linux.yml"), "utf8"));
+  assert.equal(workflow.on.workflow_dispatch.inputs.publish.default, false);
+  assert.equal(workflow.on.workflow_dispatch.inputs.publish.type, "boolean");
+  const steps = workflow.jobs["linux-release"].steps;
+  const upload = steps.find((step) => step.name === "Upload Linux build artifacts");
+  const release = steps.find((step) => step.name === "Publish Linux release");
+  assert.match(upload.if, /inputs\.publish == false/);
+  assert.match(upload.if, /refs\/heads\//);
+  assert.match(release.if, /refs\/tags\/v/);
+  assert.match(release.if, /inputs\.publish == true/);
+  assert.equal(upload.uses, "actions/upload-artifact@v7");
+  assert.equal(release.uses, "softprops/action-gh-release@v2");
+});

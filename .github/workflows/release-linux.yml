@@ -5,6 +5,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 从 v* tag 创建 GitHub Release；分支运行始终只上传 artifacts
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -29,7 +35,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run package:linux
       - run: node scripts/verify/linux-artifacts.mjs release
-      - uses: softprops/action-gh-release@v2
+      - name: Upload Linux build artifacts
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == false || startsWith(github.ref, 'refs/heads/') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-release-preview-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            release/Cyrene-*.AppImage
+            release/cyrene-agent-*.tar.gz
+            release/latest-linux.yml
+            release/*.blockmap
+      - name: Publish Linux release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish == true) }}
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             release/Cyrene-*.AppImage
