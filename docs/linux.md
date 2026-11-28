@@ -6,9 +6,9 @@
 
 使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.2 / Electron 44.7.2 / x64**；其他桌面及 X11 不验。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
 
-86 项中 **72 项完成、5 项部分完成、4 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
+86 项中 **72 项完成、6 项部分完成、3 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
 
-本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。这不能替代界面正常和输入可用的验证。当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1，没有 Cyrene overlay；PATH 缺少 socat。
+本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。这不能替代界面正常和输入可用的验证。当前收尾检查没有活动的 Quickshell 进程，因此 `--quickshell-only` 会明确失败而不把空集合当作稳定；当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1，没有 Cyrene overlay；PATH 缺少 socat。
 
 ## 安装、开发与打包
 
@@ -22,7 +22,7 @@ pnpm run build
 pnpm start
 ```
 
-mpv 用于音乐，ffmpeg/ffprobe 用于音频处理，libsecret 配合桌面密钥环；grim/slurp 用于截图，python3 用于 Hyprland 快捷键脚本与 AppImage 更新 worker（需 Python 3.11+）；bubblewrap、socat、ripgrep 用于受限 Shell。当前缺少 socat，受限命令会拒绝执行；历史成功结果来自当时补齐依赖的探针。Linux 使用系统 Git/mpv，无需 Windows 的截图助手、MinGit 或 mpv 打包命令。
+mpv 用于音乐，ffmpeg/ffprobe 用于音频处理，libsecret 配合桌面密钥环；grim/slurp 用于截图，python3 用于 Hyprland 快捷键脚本与 AppImage 更新 worker（需 Python 3.11+）；bubblewrap、socat、ripgrep 用于受限 Shell。`cyrene doctor` 会检查这些命令并读取 Python 版本；AppImage（存在 `APPIMAGE`）中 Python 低于 3.11 判为错误，源码运行只给出警告。当前缺少 socat，受限命令会拒绝执行；历史成功结果来自当时补齐依赖的探针。Linux 使用系统 Git/mpv，无需 Windows 的截图助手、MinGit 或 mpv 打包命令。
 
 Ubuntu 24.04 的 Linux CI 和发布工作流需要 `pkg-config` 和 `libxkbcommon-dev`。在相同环境复现宿主检查：
 
@@ -70,7 +70,7 @@ node dist/cli/index.js control ping
 
 需要全局 `cyrene` 时执行 `pnpm link --global`。托盘“提醒中心”或 `show-notifications` 主动打开可聚焦窗口，支持 Tab/Enter/Space/Escape；后台 Toast 保持非聚焦。外观设置的截图快捷键可录制、输入、应用及启用/禁用；录制期间暂停绑定，取消恢复，冲突或拒绝授权保留旧配置。
 
-Linux 后台提醒在没有应用窗口聚焦且自定义 toast 尚未显示时，会额外发送原生桌面通知；点击和业务结算分别通过 activation broker 或关闭对应通知处理。实测 QS 收到 Electron `Notify` 并发出 `ActionInvoked(id, "default")`，Electron 回调执行并显示目标窗口。该路径没有收到 `ActivationToken`，compositor 未授予焦点，FOCUS-01 继续单独处理 activation token。
+Linux 后台提醒在没有应用窗口聚焦且自定义 toast 尚未显示时，会额外发送原生桌面通知；点击和业务结算分别通过 activation broker 或关闭对应通知处理。实测 QS 收到 Electron `Notify` 并发出 `ActionInvoked(id, "default")`，Electron 回调执行并显示目标窗口。当前 QS 0.3.2 没有发出 `ActivationToken`，compositor 未授予焦点；Electron/libnotify 已在收到该信号时设置下一窗口 token，剩余工作由 [PR #1351](https://github.com/quickshell-mirror/quickshell/pull/1351) 解除。
 
 桌宠右键的“键盘菜单”、托盘“桌宠菜单（键盘）”或 `show-pet-menu` 打开独立普通窗口。Tab/方向键选择，Enter/Space 执行设置、隐藏桌宠或退出；Esc 和失焦关闭。菜单只有固定动作，没有文本输入；桌宠 layer 继续不接收键盘焦点。
 
@@ -100,7 +100,7 @@ CYRENE_OVERLAY_HOST_BIN=/path/to/cyrene-overlay-host pnpm start
 CYRENE_OVERLAY_SCALE=2 pnpm start
 ```
 
-宿主版本为 **0.1.5**、协议为 1；缺省或不匹配版本会拒绝。帧由一行 JSON 头加 `stride × height` 字节组成，物理尺寸由逻辑尺寸和整数 buffer scale 决定。主进程使用全局坐标，wire `init/move` 使用输出内坐标，`position` 回传输出名称/原点/scale。拖拽累计全局位移，松手后选输出并重建 surface。
+宿主版本为 **0.1.5**、协议为 1；两侧现在都要求 `ready.version/protocol` 完整匹配，`init.protocol` 和帧 `seq` 也是必填字段。两个宿主在首个不匹配或缺失字段错误后停止处理后续消息并关闭，不再因排队中的重复握手写出第二个错误。帧由一行 JSON 头加 `stride × height` 字节组成，物理尺寸由逻辑尺寸和整数 buffer scale 决定。主进程使用全局坐标，wire `init/move` 使用输出内坐标，`position` 回传输出名称/原点/scale。拖拽累计全局位移，松手后选输出并重建 surface。
 
 ```json
 {"type":"init","protocol":1,"width":400,"height":500,"x":100,"y":100,"scale":2,"output":"HDMI-A-1"}
@@ -134,10 +134,10 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 
 | 检查 | 结果与适用范围 |
 |---|---|
-| 全量 JS/TS | 最近一次 7154 通过、37 跳过；649 个文件通过、7 个跳过 |
+| 全量 JS/TS | 最近一次本地 7163 通过、37 跳过；650 个文件通过、7 个跳过 |
 | 产物校验回归 | 18 项通过，含发布 dry-run/tag 安全门、替换/截断、错误元数据、宿主/staging/更新源不符及安装 worker 缺失/旧版 |
 | 类型检查与构建 | main/preload/renderer、Vite/CLI/Rust 及 Linux 打包通过；有既有编译/大包警告 |
-| Rust | layer 25 项、fullscreen 28 项通过，包含局部位图、池对齐、父/子坐标、旧路径裁剪、主触点/多点/取消边界 |
+| Rust | layer 27 项、fullscreen 30 项通过，包含严格握手/帧序号、局部位图、池对齐、父/子坐标、旧路径裁剪、主触点/多点/取消边界 |
 | 桌宠与缩放 | 历史透明区域穿透、点击/拖拽、2x 与 1.25、位置保存通过；1.5 未单独验 |
 | 跨屏 | 历史右侧 1x→2x→1x 输入迁移通过；后期多次失败与 QS/锁屏异常并存，当前包交互需复测 |
 | 普通窗口 | 主机实测位置/模式恢复、项目聊天最大化/还原、音乐透明像素/显式激活/重建，以及提醒 fallback 不抢焦点；左侧 2x 为历史结果，当前单输出跳过 |
@@ -209,7 +209,7 @@ pnpm run verify:linux-window-behavior
 
 ### AppImage 更新与回滚
 
-Linux AppImage 使用项目更新事务；Windows/macOS 保留原安装路径。点击安装后先复制到 AppImage 所在文件系统的 `.<文件名>.cyrene-update/stage-*`，验证真实 sha512、保留旧字节并 fsync。准备成功才进入受控退出；独立 Python worker 等旧 PID/启动时间消失后原子替换固定 AppImage 路径，保留自定义文件名及 autostart 参数。
+Linux AppImage 使用项目更新事务；Windows/macOS 保留原安装路径。点击安装后先复制到 AppImage 所在文件系统的 `.<文件名>.cyrene-update/stage-*`，验证真实 sha512、保留旧字节并 fsync。准备成功才进入受控退出；独立 Python worker 等旧 PID/启动时间消失后原子替换固定 AppImage 路径，保留自定义文件名，并只重放白名单内的 profile、密码存储、Wayland、沙箱兼容和 autostart 启动参数。未知参数、调试端口和位置参数不会写入 journal；旧 journal 的非字符串或无界 `restartArgs` 同样会被拒绝。
 
 新应用进入 `ready` 后验证安装文件 sha512、包内两个宿主 SHA256SUMS 和 `--version`，再写健康标记。该标记证明启动与配套校验通过，完整桌面输入与设备验收另列。新旧宿主版本可以不同，新应用必须与自身包内版本一致。启动退出或 90 秒内没有健康确认时，worker 终止自己启动的进程组、原子恢复旧版并启动旧应用。worker 中断时，下次启动读取 journal 恢复；完整桌面仍被旧进程占用时应先关闭该进程再重启。健康安装后保留 `previous.AppImage`，状态与失败原因写入 `state.json/result.json/last-launch.log`。此事务只回滚 AppImage，不撤销 userData 迁移。
 
@@ -223,7 +223,7 @@ pnpm run verify:linux-appimage-update
 pnpm run verify:linux-window-behavior
 ```
 
-12 项文件和进程测试覆盖成功、退出或超时、取消、并发、篡改、中断恢复、配套版本变化和符号链接。`verify:linux-appimage-update` 用专用可执行载荷验证升级成功、启动退出、宿主不配套和 SHA-512 错误。
+13 项文件和进程测试覆盖成功、退出或超时、取消、并发、篡改、中断恢复、启动参数保持、配套版本变化和符号链接。`verify:linux-appimage-update` 用专用可执行载荷验证升级成功、启动退出、宿主不配套和 SHA-512 错误。
 
 2026-11-28 在主机 Hyprland 上完成两版整包测试。Codex 进程直接挂载返回 `Operation not permitted`；改用登录用户的临时 systemd 服务后，两版均通过原生 FUSE 启动。测试进程使用独立的 XDG 目录和 `APPIMAGELAUNCHER_DISABLE=1`，沿用主机 Wayland 会话。
 
@@ -435,7 +435,7 @@ hyprctl -j layers
 | TRAY-01 | ✅ | 托盘宿主检测 | gdbus NameHasOwner 与单测通过，历史 quickshell 托盘宿主可用 | QS 崩溃/无宿主时用 control；异常后需复核托盘 | P0 |
 | TRAY-02 | ✅ | 无托盘降级入口 | 新增 `cyrene control` CLI + `$XDG_RUNTIME_DIR/cyrene-control.sock`（0600）；实测 `control show-chat` 打开聊天窗 | 已验 | P0 |
 | TRAY-03 | ➖ | GNOME AppIndicator 提示 | GNOME 专属；按范围不做 | 不适用 | P1 |
-| FOCUS-01 | ❌ | `xdg-activation` 支持 | 只有应用内 activation broker | 获取/使用 activation token | P0 |
+| FOCUS-01 | 🟡 | `xdg-activation` 支持 | Electron 44/Chromium 会使用通知 `ActivationToken` 和托盘 `ProvideXdgActivationToken` 设置下一窗口 token；当前 QS 0.3.2 只声明通知信号而未发送 | 等待 QS 上游合并 [PR #1351](https://github.com/quickshell-mirror/quickshell/pull/1351) 后实测通知焦点；不使用 `hyprctl focuswindow` 伪造 | P0 |
 | FOCUS-02 | ✅ | 后台主动弹窗焦点 | Toast overlay 非聚焦、不抢焦点；点击激活聊天；未用 xdg-activation token | 已验（不抢焦点策略） | P0 |
 | FOCUS-03 | ✅ | 第二实例激活 | 实机第二实例退出后，第一实例打开聊天窗（`昔涟 · 聊天（React）`） | 已验 | P1 |
 | FOCUS-04 | ✅ | 通知动作打开窗口 | 后台原生通知经 `ActionInvoked(default)` 回调显示目标窗口；结算/超时关闭对应通知 | Hyprland QS 通知服务 | P2 |
@@ -519,7 +519,7 @@ Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运�
 | OVL-07/08/10 | 在主机健康桌面状态下复测热插拔、跨屏和遮挡 | 单次输出生命周期无 QS 新 crash；左右/上下布局、1x/2x、反复硬件重连与当前包 |
 | OVL-20 | 指针主题回退已验；继续真实触控/笔与拖动手势 | 真实触屏取消/多点、tablet-v2、触控笔；菜单无需 IME 输入 |
 | OVL-14 | 先核对 Electron shared texture 的 Linux handle/fence，再导入 DMA-BUF | GPU/驱动矩阵、释放回执、帧同步和 CPU 回退 |
-| FOCUS-01 | 接入 `xdg-activation` token 并传给 activation broker | 通知/托盘用户动作后获得焦点；后台触发不抢焦点 |
+| FOCUS-01 | 项目侧继续依赖 Electron/Chromium 的 `app.setActivationToken` 与 tray/notification 调用链；主机升级到真正发送 token 的 QS 版本 | 通知/托盘用户动作后获得焦点；后台触发不抢焦点 |
 | UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
 | UPD-02 | 先确定新版本号和 tag；获得发布授权后再推送 tag，或从 tag 手动勾选发布 | 在 fork 核对 Release 中的 AppImage、tar.gz、更新元数据及实际下载升级 |
 | OVL-24/26 | arm64 工具链与目标机；旧 glibc 环境内重构建宿主/AppImage | 架构和动态依赖/运行兼容性，Arch 包不能代替旧发行版验收 |
@@ -536,6 +536,7 @@ cargo test --manifest-path native/cyrene-overlay-host/Cargo.toml
 pnpm run build
 pnpm run build:overlay-host
 pnpm run verify:linux-artifacts
+pnpm run verify:overlay-protocol
 pnpm run verify:linux-overlay-lifecycle
 pnpm run verify:linux-fullscreen-overlay
 pnpm run verify:linux-srt-network
