@@ -465,7 +465,7 @@ hyprctl -j layers
 
 2026-11-28，[复跑](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46108923555)在提交 `05d9364a` 上通过。两项作业均执行到最后：`node` 通过三项类型检查、7,134 项测试（36 项跳过）和 17 项产物校验测试；`native` 通过 47 项 Rust 测试及两份可执行文件的摘要校验。
 
-2026-11-29，[最终分支 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46164037568)在提交 `b3658868` 上再次通过。`node` 仍为 7,134 项通过、36 项跳过，产物回归增至 18 项；`native` 继续通过 47 项 Rust 测试和两份宿主摘要校验。
+2026-11-29，[最终分支 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46166547760)在提交 `951b37d4` 上通过。`node` 通过 7,137 项测试（36 项跳过）、三项类型检查和 18 项产物回归；`native` 继续通过 47 项 Rust 测试和两份宿主摘要校验。
 
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
@@ -480,7 +480,7 @@ hyprctl -j layers
 
 Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运行只上传 `linux-release-preview-<sha>`，不会创建 Release；从 tag 手动发布也必须显式勾选。tag push 会发布，但先校验 `v*` 标签与 `package.json.version` 一致。发布前 dry-run 首次因干净 runner 没有 Electron 二进制失败，第二次又在 root 拥有的 SUID sandbox 上执行版本探针失败；工作流现会先运行 `pnpm rebuild electron`，再用 `--no-sandbox` 仅做版本探测。回归测试由 17 项增至 18 项。
 
-[最终 dry-run](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46162623431) 在提交 `276132b0` 上完成 Linux 打包、产物校验和预览上传，发布步骤为 skipped，fork 的 release 数量保持 0。预览产物约 1.60 GB，保留到 2026-12-05。此后补入了只对 tag 生效的版本一致性检查；本地以 `v1.3.7` 对当前 `package.json` 验证通过，并由工作流解析测试覆盖。
+[最终 dry-run](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46166873263) 在提交 `951b37d4` 上完成 Linux 打包、产物校验和预览上传。分支路径的 tag 版本检查和 release 发布均为 skipped，fork 的 release 数量保持 0。预览产物约 1.60 GB，保留到 2026-12-05。tag 版本检查另以 `v1.3.7` 对当前 `package.json` 做本地验证，并由工作流解析测试覆盖。
 
 ## 后续方案与顺序
 
