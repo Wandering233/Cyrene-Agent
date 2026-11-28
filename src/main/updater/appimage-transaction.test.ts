@@ -20,10 +20,22 @@ async function parent() {
   const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {stdio:"ignore"});
   processes.push(child); await wait(async () => await processStart(child.pid!) !== null); return child;
 }
-function oldImage() { return `#!/usr/bin/python3\nfrom pathlib import Path\nPath(${JSON.stringify(path.join(directory,"old-started"))}).write_text('old')\n`; }
+function oldImage() { return "#!/bin/sh\nprintf '%s\\n' 'old-started'\n"; }
+async function readWorkerLock(target: string): Promise<{ pid: number; start: string }> {
+  return JSON.parse(await readFile(path.join(appImageUpdateDirectory(target), "lock.json"), "utf8"));
+}
+async function waitForWorkerExit(target: string) {
+  const { pid, start } = await readWorkerLock(target);
+  await wait(async () => await processStart(pid) !== start);
+}
+async function waitForOldLaunch(target: string) {
+  await waitForWorkerExit(target);
+  const log = path.join(appImageUpdateDirectory(target), "last-launch.log");
+  await wait(async () => (await readFile(log, "utf8")).split("\n").includes("old-started"));
+}
 function newImage(mode: "healthy" | "exit" | "hang", badVersion = false) {
   return `#!/usr/bin/python3\nimport os,json,time\nfrom pathlib import Path\ns=Path(os.environ['CYRENE_UPDATE_STATE'])\nst=json.loads(s.read_text())\nPath(${JSON.stringify(path.join(directory,"new.pid"))}).write_text(str(os.getpid()))\n`
-    + (mode === "healthy" ? `p=s.parent/('health-'+st['token']+'.json')\np.write_text(json.dumps({'token':st['token'],'version':${badVersion ? "'9.9.9'" : "st['newVersion']"},'hostVersion':st['hostVersion']}))\n` : "")
+    + (mode === "healthy" ? `p=s.parent/('health-'+st['token']+'.json')\nt=p.with_suffix('.tmp')\nt.write_text(json.dumps({'token':st['token'],'version':${badVersion ? "'9.9.9'" : "st['newVersion']"},'hostVersion':st['hostVersion']}))\nt.replace(p)\n` : "")
     + (mode === "exit" ? "raise SystemExit(7)\n" : "time.sleep(60)\n");
 }
 async function setup(mode: "healthy" | "exit" | "hang" = "healthy", badVersion = false) {
@@ -45,27 +57,37 @@ beforeEach(async () => { directory = await mkdtemp(path.join(os.tmpdir(),"cyrene
 afterEach(async () => {
   for (const transaction of transactions.splice(0)) await transaction.cancel();
   for (const child of processes.splice(0)) child.kill("SIGKILL");
-  try { process.kill(-Number(await readFile(path.join(directory,"new.pid"),"utf8")),"SIGKILL"); } catch {}
+  const updatedPid = Number(await readFile(path.join(directory, "new.pid"), "utf8").catch(() => ""));
+  if (updatedPid > 0) {
+    const start = await processStart(updatedPid);
+    if (start) {
+      try { process.kill(-updatedPid, "SIGKILL"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      await wait(async () => await processStart(updatedPid) !== start);
+    }
+  }
   await rm(directory,{recursive:true,force:true});
 });
 
 describe.skipIf(process.platform !== "linux")("AppImage 文件与进程事务", () => {
   it("健康确认后固定路径保留新版本，并保留上一版和结果记录", async () => {
     const c=await setup();await install(c);
-    await wait(async()=> (await readAppImageJournal(c.target))?.phase==="healthy");
+    await waitForWorkerExit(c.target);
+    expect((await readAppImageJournal(c.target))?.phase).toBe("healthy");
     expect(await readFile(c.target,"utf8")).toBe(c.body);
     expect(await readFile(path.join(appImageUpdateDirectory(c.target),"previous.AppImage"),"utf8")).toBe(oldImage());
     expect(JSON.parse(await readFile(path.join(appImageUpdateDirectory(c.target),"result.json"),"utf8"))).toMatchObject({result:"healthy",version:"1.0.1",previousVersion:"1.0.0"});
   },15000);
   it.each(["exit","hang"] as const)("新版本 %s 时恢复原字节并重新启动旧版", async (mode) => {
     const c=await setup(mode);await install(c);
-    await wait(async()=> (await readAppImageJournal(c.target))?.phase==="rolled_back");
-    await wait(async()=>{try{return await readFile(path.join(directory,"old-started"),"utf8");}catch{return false;}});
+    await waitForOldLaunch(c.target);
+    expect((await readAppImageJournal(c.target))?.phase).toBe("rolled_back");
     expect(await readFile(c.target,"utf8")).toBe(oldImage());
   },15000);
   it("错误版本的健康消息不能阻止回滚", async () => {
     const c=await setup("healthy",true);await install(c);
-    await wait(async()=> (await readAppImageJournal(c.target))?.phase==="rolled_back");
+    await waitForOldLaunch(c.target);
+    expect((await readAppImageJournal(c.target))?.phase).toBe("rolled_back");
     expect(await readFile(c.target,"utf8")).toBe(oldImage());
   },15000);
   it("校验失败与准备取消不改变当前版本，取消后可重试", async () => {
@@ -87,22 +109,24 @@ describe.skipIf(process.platform !== "linux")("AppImage 文件与进程事务", 
   it("复制后 stage 被篡改时拒绝替换当前文件", async () => {
     const c=await setup();await c.transaction.prepare(c.installer,hash(c.body),"1.0.1");
     await writeFile((await readAppImageJournal(c.target))!.stage,"tampered");await c.transaction.arm();c.owner.kill();
-    await wait(async()=> (await readAppImageJournal(c.target))?.phase==="failed");
+    await waitForOldLaunch(c.target);
+    expect((await readAppImageJournal(c.target))?.phase).toBe("failed");
     expect(await readFile(c.target,"utf8")).toBe(oldImage());
   },15000);
   it("worker 被杀且新版本未确认时，下次启动恢复上一版", async () => {
     const c=await setup("hang");await install(c);
     await wait(async()=> (await readAppImageJournal(c.target))?.phase==="installed");
-    const lock=JSON.parse(await readFile(path.join(appImageUpdateDirectory(c.target),"lock.json"),"utf8"));process.kill(lock.pid,"SIGKILL");
-    await wait(async()=> await processStart(lock.pid)===null);
-    expect(c.transaction.canInstall()).toBe(false);
     await wait(async()=>{try{return await readFile(path.join(directory,"new.pid"),"utf8");}catch{return false;}});
+    const lock=await readWorkerLock(c.target);process.kill(lock.pid,"SIGKILL");
+    await wait(() => !c.transaction.canInstall());
+    expect(c.transaction.canInstall()).toBe(false);
     process.kill(-Number(await readFile(path.join(directory,"new.pid"),"utf8")),"SIGKILL");
     const owner=await parent();const recovery=new AppImageTransaction({target:c.target,currentVersion:"1.0.1",hostVersion:"0.1.5",workerScript,parentPid:owner.pid});transactions.push(recovery);
     const journal=(await readAppImageJournal(c.target))!;
     await writeFile(path.join(appImageUpdateDirectory(c.target),`restore-${journal.token}.AppImage`),"interrupted partial restore");
     expect(await recovery.recoverInterrupted()).toBe(true);owner.kill();
-    await wait(async()=> (await readAppImageJournal(c.target))?.phase==="rolled_back");
+    await waitForOldLaunch(c.target);
+    expect((await readAppImageJournal(c.target))?.phase).toBe("rolled_back");
     expect(await readFile(c.target,"utf8")).toBe(oldImage());
   },15000);
   it("符号链接目标被拒绝，外部文件不被覆盖", async () => {
@@ -120,10 +144,10 @@ describe.skipIf(process.platform !== "linux")("AppImage 文件与进程事务", 
   },15000);
   it("受控退出后安装未提交时，通过 worker 重新启动保留的当前版本", async () => {
     const c=await setup();await c.transaction.prepare(c.installer,hash(c.body),"1.0.1");await c.transaction.arm();
-    const lock=JSON.parse(await readFile(path.join(appImageUpdateDirectory(c.target),"lock.json"),"utf8"));process.kill(lock.pid,"SIGKILL");
-    await wait(async()=>await processStart(lock.pid)===null);
+    const lock=await readWorkerLock(c.target);process.kill(lock.pid,"SIGKILL");
+    await waitForWorkerExit(c.target);
     await c.transaction.relaunchCurrent();c.owner.kill();
-    await wait(async()=>{try{return await readFile(path.join(directory,"old-started"),"utf8");}catch{return false;}});
+    await waitForOldLaunch(c.target);
     expect(await readFile(c.target,"utf8")).toBe(oldImage());
   },15000);
   it("健康确认检查两宿主的实际版本与摘要，错误配套不能写标记", async () => {
@@ -140,7 +164,7 @@ describe.skipIf(process.platform !== "linux")("AppImage 文件与进程事务", 
     for(const name of ["cyrene-overlay-host","cyrene-overlay-fullscreen"]){const body=`#!/bin/sh\nprintf '%s\\n' '${name} 0.1.6'\n`;await executable(path.join(bin,name),body);correct.push(`${createHash("sha256").update(body).digest("hex")}  ${name}`);}
     await writeFile(path.join(bin,"SHA256SUMS"),correct.join("\n")+"\n");
     expect(await confirmAppImageHealth({target:c.target,currentVersion:"1.0.1",resourcesPath:resources,hostVersion:"0.1.6"})).toBe(true);
-    await wait(async()=> (await readAppImageJournal(c.target))?.phase==="healthy");
-    expect((await readAppImageJournal(c.target))!.verifiedHostVersion).toBe("0.1.6");
+    await waitForWorkerExit(c.target);
+    expect(await readAppImageJournal(c.target)).toMatchObject({ phase: "healthy", verifiedHostVersion: "0.1.6" });
   },15000);
 });

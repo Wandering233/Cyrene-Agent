@@ -1,6 +1,6 @@
 # Linux / Hyprland 开发与验收
 
-更新于 **2026-11-18**。本文件统一 Linux 的安装、实现、86 项任务、验收和排障记录；适用分支为 `cyreneOnHyprland`。
+更新于 **2026-11-28**。本文记录 `cyreneOnHyprland` 分支的 Linux 安装、验收和排障。
 
 ## 范围与现状
 
@@ -24,6 +24,16 @@ pnpm start
 
 mpv 用于音乐，ffmpeg/ffprobe 用于音频处理，libsecret 配合桌面密钥环；grim/slurp 用于截图，python3 用于 Hyprland 快捷键脚本与 AppImage 更新 worker（需 Python 3.11+）；bubblewrap、socat、ripgrep 用于受限 Shell。当前缺少 socat，受限命令会拒绝执行；历史成功结果来自当时补齐依赖的探针。Linux 使用系统 Git/mpv，无需 Windows 的截图助手、MinGit 或 mpv 打包命令。
 
+Ubuntu 24.04 的 Linux CI 和发布工作流需要 `pkg-config` 和 `libxkbcommon-dev`。在相同环境复现宿主检查：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y pkg-config libxkbcommon-dev
+cargo test --manifest-path native/cyrene-overlay-host/Cargo.toml
+pnpm run build:overlay-host
+(cd resources/bin/linux && sha256sum -c SHA256SUMS)
+```
+
 ```bash
 pnpm run dev                  # main/preload/CLI + Vite/Electron
 pnpm run build:overlay-host   # 首次或修改 Rust 后执行
@@ -32,7 +42,7 @@ pnpm run package:linux        # AppImage + tar.gz，本地构建，不发布
 pnpm run verify:linux-artifacts
 ```
 
-产物在 `release/`，宿主从 `resources/bin/linux/` staging 到包内 `resources/bin/`，附 `SHA256SUMS`。校验检查版本、AppImage 路径/大小/sha512、完整宿主摘要、staging 和 `app-update.yml`。Linux 更新源指向 `Wandering233/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新；远程 CI、release、真实下载/升级和回滚尚未执行。
+产物在 `release/`。打包时将 `resources/bin/linux/` 下的宿主和 `SHA256SUMS` 放入包内 `resources/bin/`。校验检查版本、AppImage 路径、大小和 SHA-512，以及宿主摘要和更新源。Linux 更新源指向 `Wandering233/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新。正式发布和两版 AppImage 的完整升级仍待验收。
 
 ## 诊断与操作入口
 
@@ -197,7 +207,9 @@ pnpm run verify:linux-appimage-update
 pnpm run verify:linux-window-behavior
 ```
 
-12 项真实文件/进程测试覆盖成功、退出/超时、取消、并发、篡改、worker 中断及部分恢复文件残留、配套版本变化和符号链接边界。主机上的真实 Electron/electron-updater 本地 feed 测试覆盖 1.3.7→1.3.8 成功、启动退出、宿主不配套和错误 sha512。载荷是专用可执行测试文件，未覆盖正式 Cyrene 两版本的 FUSE 启动与用户数据迁移；这些继续列为 UPD-05，发布和远程 CI 尚未执行。
+12 项文件和进程测试覆盖成功、退出或超时、取消、并发、篡改、中断恢复、配套版本变化和符号链接。主机上的 Electron 本地 feed 回归也通过了 1.3.7→1.3.8 模拟升级、启动退出、宿主不配套和错误 sha512 四种场景。该回归用的是专用可执行文件；两版完整 AppImage 的启动和用户数据兼容仍待验证（UPD-05）。
+
+2026-11-28 在当前主机的 Codex 会话运行 `./release/Cyrene-1.3.7.AppImage --appimage-mount`，挂载助手返回 `Operation not permitted`。会话启用了 `NoNewPrivs`，需要在允许 FUSE 挂载的主机终端复验。
 
 ## Quickshell 崩溃记录
 
@@ -436,6 +448,8 @@ hyprctl -j layers
 
 ### 质量与 CI
 
+首轮 [Linux / Wayland](https://github.com/Wandering233/Cyrene-Agent/actions/runs/44170049698) 失败：Ubuntu runner 缺少 `xkbcommon.pc`；QQ 测试在模块进入 `running` 前发入站消息，AppImage 测试在更新进程收尾前删除临时目录。已补齐构建依赖和测试同步。
+
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
 | QA-01 | ✅ | 宿主集成测试 | 隔离 Hyprland/QS 生命周期回归通过； 假宿主 ready/init/pointer/失败路径 + 真实宿主协议不匹配 e2e + alpha input region 单测；未做假 compositor | 已验（无假 compositor） | P0 |
@@ -444,7 +458,7 @@ hyprctl -j layers
 | QA-04 | ✅ | 失败路径 | 新回归会捕获 QS crash/restart 与 Wayland 协议错误； fake host 覆盖：协议错、启动超时、二进制 spawn 失败、ready 前退出；0600/停止/清理 | 已验（Hyprland fake host） | P1 |
 | QA-05 | ✅ | 协议流/边界 | 两宿主共用 Decoder：有界行、分片/合并、截断、frame-before-init、seq 重复/倒序、尺寸/缩放验证、2000 例流 fuzz；真实宿主测试通过 | 当前协议测试已验；长期 fuzz 可增强 | P2 |
 | QA-06 | ✅ | 本地打包产物 | 当前 AppImage/tar.gz 摘要与 fork 更新源通过；较早包有启动/提醒窗口证据 | 当前最终包交互待复测；升级/旧发行版另列 | P1 |
-| QA-07 | 🟡 | Linux CI | 本地全量 7134 通过、36 跳过；产物回归 17 通过；触发分支已修复 | 远程 CI 尚未执行 | P0 |
+| QA-07 | 🟡 | Linux CI | 首轮已触发；修复 QQ IPC、AppImage 清理时序和宿主构建依赖 | 待 fork 重跑两项作业及产物校验 | P0 |
 | QA-08 | ✅ | 无障碍/减少动画 | 非聚焦 overlay 保留；托盘/CLI 主动打开提醒中心，真实普通窗口 Tab/Enter/Space/Escape 通过；reduced-motion/高对比保留 | 键盘提醒入口已验；桌宠菜单键盘/IME 另列 OVL-21 | P2 |
 
 ## 后续方案与顺序

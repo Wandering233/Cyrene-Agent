@@ -88,6 +88,7 @@ export interface AppImageTransactionOptions {
 
 export class AppImageTransaction {
   private worker: ChildProcess | null = null;
+  private workerClosed: Promise<void> | null = null;
   private input: import("node:stream").Writable | null = null;
   private waitPhase: ((phase: string) => void) | null = null;
   private armed = false;
@@ -141,6 +142,7 @@ export class AppImageTransaction {
     if (!start) throw new Error("APPIMAGE_UPDATE_PARENT_MISSING");
     const worker = spawn("python3", [path.join(directory, "worker.py"), "--state", candidate,
       "--mode", mode, "--parent", String(pid), "--parent-start", start], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
+    this.workerClosed = new Promise<void>((resolve) => worker.once("close", resolve));
     this.worker = worker; this.input = worker.stdin;
     let lines = "";
     worker.stdout!.setEncoding("utf8").on("data", (data: string) => {
@@ -179,15 +181,19 @@ export class AppImageTransaction {
 
   async cancel(): Promise<void> {
     const worker = this.worker;
-    if (!worker || worker.exitCode !== null || worker.signalCode !== null) { this.worker = null; this.armed = false; return; }
+    if (!worker) return;
+    const closed = this.workerClosed!;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     this.input?.end();
-    if (this.armed) worker.kill("SIGTERM");
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => { worker.kill("SIGKILL"); resolve(); }, 2000);
-      timer.unref();
-      worker.once("exit", () => { clearTimeout(timer); resolve(); });
-    });
-    this.worker = null; this.armed = false;
+    if (worker.pid && worker.exitCode === null && worker.signalCode === null) {
+      worker.ref();
+      if (this.armed) worker.kill("SIGTERM");
+      timer = setTimeout(() => worker.kill("SIGKILL"), 2000);
+    }
+    try { await closed; } finally { clearTimeout(timer); }
+    if (this.worker === worker) {
+      this.worker = null; this.workerClosed = null; this.input = null; this.armed = false;
+    }
   }
 
   async recoverInterrupted(): Promise<boolean> {
