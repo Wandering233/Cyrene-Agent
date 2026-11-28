@@ -4,9 +4,9 @@
 
 ## 范围与现状
 
-使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.1 / Electron 44.7.2 / x64**；其他桌面及 X11 不验，SRT 网络 allowlist、DNS 和代理继续暂缓。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
+使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.2 / Electron 44.7.2 / x64**；其他桌面及 X11 不验。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
 
-86 项中 **69 项完成、6 项部分完成、6 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
+86 项中 **72 项完成、5 项部分完成、4 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
 
 本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。这不能替代界面正常和输入可用的验证。当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1，没有 Cyrene overlay；PATH 缺少 socat。
 
@@ -88,13 +88,14 @@ Electron offscreen BrowserWindow
   → 主进程输入转发、坐标转换和位置持久化
 ```
 
-layer 后端使用 `zwlr_layer_shell_v1`，fullscreen 后端使用全屏 `xdg_toplevel`；fullscreen 只在 Hyprland 强制启用验过，GNOME/Mutter 未验。layer 的输入区域按 alpha 和 4/6px 网格量化，边缘不是逐像素精度。崩溃按 500/1500/3000ms 重试，不可恢复时回退普通窗口；回退窗口透明角落仍可能拦截点击。
+layer 后端使用 `zwlr_layer_shell_v1`，fullscreen 后端使用全屏 `xdg_toplevel`；fullscreen 只在 Hyprland 强制启用验过，GNOME/Mutter 未验。layer 按 alpha 和 4/6px 网格设置输入区域，边缘不是逐像素精度。fullscreen 用一个静态透明父 buffer 加宠物局部 subsurface；宠物子 surface 设置 alpha 输入区域，透明父 surface 不接收输入。Hyprland 对强制 xdg fullscreen 的 input region 未实现可靠穿透，旧全屏 buffer 路径同样会捕获透明区点击，因此 Hyprland 生产路径仍使用 layer。崩溃按 500/1500/3000ms 重试，不可恢复时回退普通窗口；回退窗口透明角落仍可能拦截点击。
 
 开发时查询 `native/cyrene-overlay-host/target/release` 或 `debug`，打包时查询 `resources/bin/`。Electron 创建 socket 并启动宿主，宿主连接该 socket。控制选项：
 
 ```bash
 CYRENE_PET_OVERLAY=0 pnpm start
 CYRENE_OVERLAY_BACKEND=fullscreen pnpm start
+CYRENE_FULLSCREEN_LEGACY_FULL_BUFFER=1 pnpm start
 CYRENE_OVERLAY_HOST_BIN=/path/to/cyrene-overlay-host pnpm start
 CYRENE_OVERLAY_SCALE=2 pnpm start
 ```
@@ -110,9 +111,9 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 
 还有 `size/show/hide/interactive/cursor/quit` 控制，两个宿主共用有界流解析器，拒绝帧先于初始化、重复/倒序 seq、截断和超长输入。精确格式见 [Rust 协议](../native/cyrene-overlay-host/src/protocol.rs)与 [TS 协议](../src/main/pet-overlay/protocol.ts)。
 
-输出断开时保存局部位置并迁到可用屏幕；同名重连可恢复，期间手动移动取消待恢复。Electron offscreen 缩小不可靠，返回低倍率屏保留本 renderer 生命周期达到的最高倍率超采样；逻辑大小和输入契约不变，完全降倍率需重建 renderer。fullscreen 固定 1x 并保留全屏 buffer。layer 不接收键盘/IME；桌宠菜单使用独立普通窗口。触控按主触点映射鼠标，其他触点不抢占，取消会释放按键；真实触屏与触控笔未验。
+输出断开时保存局部位置并迁到可用屏幕；同名重连可恢复，期间手动移动取消待恢复。Electron offscreen 缩小不可靠，返回低倍率屏保留本 renderer 生命周期达到的最高倍率超采样；逻辑大小和输入契约不变，完全降倍率需重建 renderer。fullscreen 固定 1x：父 surface 只挂一张透明全屏 buffer，动画帧写入两张宠物尺寸局部 buffer；`CYRENE_FULLSCREEN_LEGACY_FULL_BUFFER=1` 可回退旧的全屏帧路径，缺少 `wl_subcompositor` 时也会自动回退。layer 不接收键盘/IME；桌宠菜单使用独立普通窗口。触控按主触点映射鼠标，其他触点不抢占，取消会释放按键；真实触屏与触控笔未验。
 
-聊天、音乐、欢迎、表情包、通话、标注、提醒中心和键盘菜单已接入普通窗口定位。仅匹配同进程唯一且已映射的窗口；先明确 `float(action="enable")`，再 `resize` 和 `move`。支持记忆的窗口把实际 compositor 坐标与浮动/平铺模式原子写入 `userData/hyprland-window-bounds.json`，重建时恢复；欢迎、标注和菜单只定位，不保留上次尺寸。隐藏重显重新匹配 xdg 地址，真正全屏/最大化按 Hyprland 状态判断。`pin` 不等于置顶，WIN-02 未完成。
+聊天、音乐、欢迎、表情包、通话、标注、提醒中心和键盘菜单已接入普通窗口定位。仅匹配同进程唯一且已映射的窗口；先明确 `float(action="enable")`，再 `resize` 和 `move`。支持记忆的窗口把实际 compositor 坐标与浮动/平铺模式原子写入 `userData/hyprland-window-bounds.json`，重建时恢复；欢迎、标注和菜单只定位，不保留上次尺寸。隐藏重显重新匹配 xdg 地址，真正全屏/最大化按 Hyprland 状态判断。需要持续置顶的普通回退窗口、splash 和 toast 使用 Hyprland floating+pinned；其它平台仍调用 Electron `setAlwaysOnTop`。
 
 | 代码入口 | 用途 |
 |---|---|
@@ -120,6 +121,7 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 | [stream.rs](../native/cyrene-overlay-host/src/stream.rs) / [output_layout.rs](../native/cyrene-overlay-host/src/output_layout.rs) | 流边界与布局选择 |
 | [controller.ts](../src/main/pet-overlay/controller.ts) / [host-client.ts](../src/main/pet-overlay/host-client.ts) | 离屏渲染、socket、坐标、恢复 |
 | [window-placement.ts](../src/main/linux/window-placement.ts) | 普通窗口布局和保存 |
+| [hyprland-always-on-top.ts](../src/main/linux/hyprland-always-on-top.ts) | Hyprland floating+pinned 持续置顶与 remap 恢复 |
 | [cursor.rs](../native/cyrene-overlay-host/src/cursor.rs) / [touch_input.rs](../native/cyrene-overlay-host/src/touch_input.rs) | Chromium 光标名称转换、主触点与取消 |
 | [pet-menu-window.ts](../src/main/pet-overlay/pet-menu-window.ts) | 主动打开的普通键盘菜单与动作权限 |
 | [screenshot-lifecycle.ts](../src/main/screenshot/screenshot-lifecycle.ts) | 截图、快捷键与 IPC |
@@ -132,10 +134,10 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 
 | 检查 | 结果与适用范围 |
 |---|---|
-| 全量 JS/TS | 最近一次 7146 通过、36 跳过；648 个文件通过、6 个跳过 |
+| 全量 JS/TS | 最近一次 7154 通过、37 跳过；649 个文件通过、7 个跳过 |
 | 产物校验回归 | 18 项通过，含发布 dry-run/tag 安全门、替换/截断、错误元数据、宿主/staging/更新源不符及安装 worker 缺失/旧版 |
 | 类型检查与构建 | main/preload/renderer、Vite/CLI/Rust 及 Linux 打包通过；有既有编译/大包警告 |
-| Rust | layer 25 项、fullscreen 22 项通过，包含主触点/多点/取消边界 |
+| Rust | layer 25 项、fullscreen 28 项通过，包含局部位图、池对齐、父/子坐标、旧路径裁剪、主触点/多点/取消边界 |
 | 桌宠与缩放 | 历史透明区域穿透、点击/拖拽、2x 与 1.25、位置保存通过；1.5 未单独验 |
 | 跨屏 | 历史右侧 1x→2x→1x 输入迁移通过；后期多次失败与 QS/锁屏异常并存，当前包交互需复测 |
 | 普通窗口 | 主机实测位置/模式恢复、项目聊天最大化/还原、音乐透明像素/显式激活/重建，以及提醒 fallback 不抢焦点；左侧 2x 为历史结果，当前单输出跳过 |
@@ -143,9 +145,12 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 | 截图与标注 | grim 全屏/区域/窗口与剪贴板有实测；矩形内部无对角线，同尺寸 PNG 与 0600、取消/撤销通过 |
 | Portal 截图 | `Screenshot` 交互请求经真实区域拖拽返回 response 0；输出 701×501 PNG，351,201 像素中 348,801 非黑 |
 | Toast | 历史右下角 440×100、点击激活；独立提醒窗口 Tab/Enter/Space/Escape 通过 |
+| 沙箱网络 | SRT + bubblewrap 真实 HTTPS：allowlist 内域名经父代理和 DNS 成功，改白名单后请求在父代理前被拒绝 |
 | 自启动/启动 | 较早 AppImage/目录版和 XDG autostart 有实测；当前最终包完成构建和摘要校验，启动/交互待复测 |
 | 最新本地包 | 2026-11-18：AppImage 1083285644 字节、tar.gz 1091697430 字节；宿主 0.1.5；app.asar/两宿主/worker 实际归档摘要与最终构建/staging/源码一致，sha512/更新源通过；包内窗口最大化/透明/焦点回归通过 |
 | 性能 | 历史 60s 主进程 RSS -7.0%、CPU 6.7%、fd 157→156；4K@120Hz 输出、600×750 layer 10s 发送 551 帧 |
+
+2026-11-29 的主机 `OVL-02` 验收在 2238×1492 fullscreen 上发送了 80×100 测试帧：首帧、移动到 600×400、隐藏/重显、改为 60×70、退出再进入 fullscreen 后，截图像素均符合预期。Wayland trace 显示父池为一张 13,356,416 B 的透明 buffer，宠物池为 64 KB，局部扩容后为 33,664 B；未出现 SHM 池意外翻倍。真实 UInput 点击同时证明 Hyprland 的强制 xdg fullscreen 会捕获透明区点击，切回 legacy 全屏路径也有相同行为，因此该限制不被计作局部 buffer 回归，也不宣称强制 fullscreen 路径具备点击穿透。
 
 帧发送上限为 60fps；约 1ms 是 host ack 延迟，0 dropped 是发送路径计数，均不代表显示呈现延迟或 120fps 渲染。短时主进程采样不能排除长期、宿主/renderer 或桌面 shell 的泄漏。出现 QS 崩溃或锁屏遮挡后，主应用单测、产物摘要和历史通过结果都不能替代完整桌面交互验收。
 
@@ -200,7 +205,7 @@ pnpm run verify:linux-window-behavior
 
 测试另确认 Electron `focusable:false` 不能独自保证 Hyprland 原窗口保留焦点：新窗口自己 `isFocused=false`，compositor 却切换 activewindow，原窗口失焦。普通提醒 fallback 现于显示前安装只匹配随机 initialTitle 的内存规则（`no_initial_focus/no_focus`），随后恢复用户标题；每次 remap 重新登记，关闭/受控退出禁用并检查。先等待页面加载再设置随机标题，避免页面 title 覆盖匹配。规则不写入个人配置，失败不显示；队列在异步准备期间清空则不映射，销毁后不重建。主机非聚焦窗口和真实 reminder 工厂的显示/重显/清理均保持原键盘焦点。最终 app.asar 的同一回归也通过；规则禁用后查询 is_enabled=false，无新增 Hyprland 配置错误。
 
-`alter_zorder` 当前源码只调用一次 raise/lower，还会设置 allowed-over-fullscreen；没有持续置顶状态。WIN-02 因此继续未完成，未用反复 raise 或 pin 宣称支持。
+2026-11-29 的持续置顶测试使用重叠的红/蓝临时窗口：红色目标设置为 floating+pinned 后，蓝色窗口获得焦点并执行 `alter_zorder(top)` 仍位于红色目标下方；目标 hide/show 后的新 xdg 顶层重新 pin 成功；切到工作区 4 仍可见；关闭 pin 后再次 raise 蓝色窗口即恢复蓝层。辅助函数只调用 float/pin，不调用 focus，也不安装用户配置文件中的长期规则。Hyprland 的 pinned window 会跨工作区显示，这是已记录的 compositor 语义；其它桌面继续回退 Electron 原生实现。
 
 ### AppImage 更新与回滚
 
@@ -379,8 +384,8 @@ hyprctl -j layers
 
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
-| OVL-01 | ✅ | Fullscreen 后端 | Hyprland 强制 xdg_toplevel fullscreen 显示成功，2238×1492；GNOME 未验 | Hyprland 后端已验 | P0 |
-| OVL-02 | 🟡 | Fullscreen 局部 buffer | 目前仍用全屏 ARGB，曾尝试 subsurface 后画面异常并回滚 | 父/子 surface 与局部 buffer，先补像素/缩放测试 | P0 |
+| OVL-01 | ✅ | Fullscreen 后端 | Hyprland 强制 xdg_toplevel fullscreen 显示成功，2238×1492；GNOME 未验 | 视觉/configure 已验；Hyprland 的 xdg input region 穿透限制见上 | P0 |
+| OVL-02 | ✅ | Fullscreen 局部 buffer | 透明父 surface + 宠物 subsurface；截图验证首帧/移动/隐藏/重显/改尺寸/再次 configure，父 SHM 13.36 MB、局部池 64 KB | 强制 Hyprland 验证；GNOME input region 未验，旧全屏路径可回退 | P0 |
 | OVL-03 | ➖ | GNOME 全屏态副作用 | 仅 GNOME 相关；按范围不做跨 DE | 不适用 | P0 |
 | OVL-04 | ✅ | HiDPI buffer scale | 真实 HEADLESS output scale=2 实机：layer 400x500、buffer 800x1000；强制 2x 穿透/点击也验证 | 已验 | P0 |
 | OVL-05 | ✅ | 分数缩放 1.25 | 真实 HEADLESS scale=1.25：layer 400×500、buffer 800×1000（ceil→2x 超采样），逻辑坐标正确 | 1.25 已验；1.5 未单独实测 | P0 |
@@ -453,12 +458,12 @@ hyprctl -j layers
 | SBX-02 | ✅ | 沙箱系统依赖 | bwrap/socat/rg 检测已实现；历史补 socat 后可执行，本次 PATH 缺 socat | 先安装依赖再测受限 Shell | P0 |
 | SBX-03 | ✅ | seccomp 二进制 asarUnpack | electron-builder asarUnpack 增加 `@anthropic-ai/sandbox-runtime/vendor/seccomp/**`；打包目录验证解包路径 | 已验 | P1 |
 | SBX-04 | ✅ | 档位映射 | Linux config 省略 windows；实机 read/write allowWrite 档位 bwrap 执行成功；Linux 单测覆盖 | 已验 | P0 |
-| SBX-05 | ❌ | 网络 allowlist/DNS/代理 | 无 Linux 网络沙箱 | socat 桥、域名白名单 | P1 |
+| SBX-05 | ✅ | 网络 allowlist/DNS/代理 | SRT bubblewrap 空网络命名空间；allow/deny 域名单和上游 HTTP/HTTPS/NO_PROXY 已接入；真实 HTTPS 经 DNS、父代理成功，非白名单在父代理前被拒 | 当前 Hyprland；默认空白名单即禁网 | P1 |
 | SBX-06 | ✅ | AppArmor/userns 检测 | 启动警告 + `cyrene doctor` 检测 `/proc/sys/kernel/apparmor_restrict_unprivileged_userns`；未做 Ubuntu 实机 | 已验（检测/提示） | P1 |
 | SBX-07 | ✅ | fail-closed 错误/测试 | 缺 socat 时 not_ready；补齐依赖后真实 bwrap 命令成功；单测覆盖两条路径 | 已验 | P1 |
 | SBX-08 | ✅ | GUI 命令 Wayland socket | 实机 bwrap 内可访问 `/run/user/1000/wayland-1` 与 lock 文件，`WAYLAND_DISPLAY=wayland-1` | 已验 | P2 |
 | WIN-01 | ✅ | 普通窗口定位/恢复 | 辅助工厂接入；float→resize→move，原子保存坐标/平铺模式，重显匹配新地址；隔离真实移动、重建、全屏、负坐标 2x 通过 | 当前 Hyprland 范围；真实硬件重连另列 OVL-07 | P1 |
-| WIN-02 | ❌ | 普通窗口置顶 | 已找到当前源码的 `hl.dsp.window.alter_zorder`，尚未实现持续置顶；pin 不是置顶 | 需验证持续层级语义，不能只用一次排序代替 | P1 |
+| WIN-02 | ✅ | 普通窗口置顶 | Hyprland floating+pinned 持续层级；重叠窗口换焦点/raise、hide/show 重映射、跨工作区和关闭 pin 实测通过；splash/toast/桌宠普通回退已接入 | Hyprland 版本相关且 pinned 跨工作区；其它平台回退 Electron | P1 |
 | WIN-03 | ✅ | 全局光标查询 | 仅 Hyprland：`hyprctl -j cursorpos` 回退（100ms 缓存），用于 toast/窗口显示器选择；Electron 返回 0,0 已规避 | 仅 Hyprland；跨 DE 不做 | P1 |
 | WIN-04 | ✅ | 透明/焦点/激活 | 主机项目聊天最大化/还原、音乐透明像素/激活/重建通过；普通提醒 fallback 显示/重显不夺焦点，取消/规则清理有回归 | 当前 Hyprland 场景已验；activation token 另列 FOCUS-01 | P1 |
 | WIN-05 | ✅ | 剪贴板/文件选择/拖放/密钥环 | `gnome-libsecret`、Wayland 文本/文件 URI、portal 选择/取消、sticker 保存和 Thunar 原生拖放均通过 | Hyprland 当前桌面已验证 | P1 |
@@ -467,6 +472,18 @@ hyprctl -j layers
 | DOC-01 | ✅ | 安装/排障/升级文档 | 本文统一依赖、运行、诊断、验收和 QS 事故记录 | 已合并；旧重复文档移除 | P1 |
 | DOC-02 | ✅ | 桌面验证范围 | 仅 Hyprland，其他桌面/X11 明确未验与范围排除 | 见本文范围说明 | P1 |
 | DOC-03 | ✅ | 诊断命令 | `cyrene doctor` 输出会话/桌面/依赖/宿主/截图目录；单测覆盖；实机输出正常 | 日志导出可后续 | P2 |
+
+沙箱网络策略在首次执行受限 Shell 时读取；白名单变化会重置 SRT 会话。默认空 allowlist 表示禁止全部出网。可用变量如下，域名列表支持逗号或空白分隔，`*.example.com` 只匹配子域：
+
+```bash
+CYRENE_SANDBOX_ALLOWED_DOMAINS=api.github.com,*.example.com
+CYRENE_SANDBOX_DENIED_DOMAINS=telemetry.example.com
+CYRENE_SANDBOX_HTTP_PROXY=http://127.0.0.1:7890
+CYRENE_SANDBOX_HTTPS_PROXY=http://127.0.0.1:7890
+CYRENE_SANDBOX_NO_PROXY=localhost,.internal.example.com
+```
+
+未设置 `CYRENE_SANDBOX_*_PROXY` 时回退到标准 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`。SRT 在宿主侧完成 DNS 和连接，解析后的回环/内网保护仍由运行时执行；允许宽泛域名仍可能扩大数据外发面。
 
 ### 质量与 CI
 
@@ -498,9 +515,7 @@ Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运�
 | 任务 | 方案 | 必要验收 |
 |---|---|---|
 | OVL-07/08/10 | 在主机健康桌面状态下复测热插拔、跨屏和遮挡 | 单次输出生命周期无 QS 新 crash；左右/上下布局、1x/2x、反复硬件重连与当前包 |
-| WIN-02 | 普通窗口定位/透明/焦点已验；alter_zorder 源码仅一次 raise/lower，持续置顶仍未实现 | 重复切换窗口后的持续层级；不能用 pin 或一次排序冒充置顶 |
 | OVL-20 | 指针主题回退已验；继续真实触控/笔与拖动手势 | 真实触屏取消/多点、tablet-v2、触控笔；菜单无需 IME 输入 |
-| OVL-02 | 全屏透明父 surface + 宠物局部 subsurface/viewporter | 先补像素/坐标/缩放/input region，再与旧全屏 buffer 对比；异常可回退 |
 | OVL-14 | 先核对 Electron shared texture 的 Linux handle/fence，再导入 DMA-BUF | GPU/驱动矩阵、释放回执、帧同步和 CPU 回退 |
 | FOCUS-01 | 接入 `xdg-activation` token 并传给 activation broker | 通知/托盘用户动作后获得焦点；后台触发不抢焦点 |
 | UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
@@ -520,6 +535,8 @@ pnpm run build
 pnpm run build:overlay-host
 pnpm run verify:linux-artifacts
 pnpm run verify:linux-overlay-lifecycle
+pnpm run verify:linux-fullscreen-overlay
+pnpm run verify:linux-srt-network
 pnpm run verify:linux-window-input
 pnpm run verify:linux-appimage-update
 pnpm run verify:linux-window-behavior

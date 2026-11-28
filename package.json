@@ -66,6 +66,8 @@
     "verify:linux-overlay-soak": "node scripts/verify/linux-overlay-soak.mjs",
     "verify:overlay-protocol": "node scripts/verify/overlay-protocol-mismatch.mjs",
     "verify:linux-overlay-lifecycle": "node scripts/verify/linux-overlay-lifecycle.mjs",
+    "verify:linux-fullscreen-overlay": "node scripts/verify/linux-fullscreen-overlay.mjs",
+    "verify:linux-srt-network": "cross-env CYRENE_REAL_SRT_TEST=1 vitest run src/main/orchestrator/sandbox/sandbox-network.integration.test.ts",
     "verify:linux-window-input": "node scripts/verify/linux-overlay-lifecycle.mjs --desktop-input",
     "verify:linux-appimage-update": "node scripts/verify/linux-appimage-update.mjs",
     "verify:linux-window-behavior": "node scripts/verify/linux-overlay-lifecycle.mjs --window-behavior"
