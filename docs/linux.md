@@ -216,7 +216,9 @@ pnpm run verify:linux-window-behavior
 - 升级：应用检查、下载并安装 1.3.8。重启保留自定义文件名和 `--autostart`；应用校验两个宿主后写入健康标记。`result.json` 为 `healthy`，当前包与 1.3.8、`previous.AppImage` 与 1.3.7 的 SHA-512 分别一致。再次启动 1.3.8，能读回旧版保存的界面设置与测试会话。
 - 回滚：在另一份临时用户目录中，在健康确认前停止更新 worker 启动的候选包进程组。`result.json` 为 `rolled_back`；固定路径恢复 1.3.7，SHA-512 与旧包一致。旧版自动重新挂载并启动，再次打开仍能读回测试设置和会话。
 
-这次验证覆盖同一份应用代码的整包替换和数据读回。跨正式发行版的用户数据迁移，以及随发行版变更 Electron 或宿主后的兼容性，仍归 UPD-05。
+这次验证覆盖同一份应用代码的整包替换和数据读回。之后又用本地 tag `v1.3.7`（`cac89b41`）源码构建旧版并写入隔离用户目录，再由提交 `75be55e3` 的当前分支启动。旧版保存的会话 ID/标题、`uiThemeRadius`、`petZoom`、`language` 和免责声明版本均被读回；当前版本补齐 `screenshotHotkeyEnabled` 默认值，随后保存 `petZoom=1.25` 也未覆盖旧字段。关闭应用后 `PRAGMA integrity_check` 为 `ok`，数据库中仍有 1 个同名会话。两版会话数据库、设置存储和 `schema_migrations` 源码相同，设置层仅增加向后兼容的可选字段。
+
+上游 `v1.3.7` Release 只有 Windows 资产，没有可下载的正式 Linux AppImage；旧 tag 也没有当前 Linux overlay 和事务更新器。因此上述 tag 验证只补上跨代码版本的数据兼容证据。跨正式 Linux 发行版的升级，以及同时变更 Electron/宿主后的兼容性，仍归 UPD-05。
 
 ## Quickshell 崩溃记录
 
@@ -431,7 +433,7 @@ hyprctl -j layers
 | AUTO-03 | ✅ | `--autostart` 静默启动 | 打包版 `--autostart` 实测只显示桌宠/overlay，不显示聊天窗 | 已验 | P0 |
 | AUTO-04 | ✅ | 设置与文件同步/测试 | `launch-at-login.test.ts` 覆盖写入/移除/AppImage 转义/dev 跳过 | 路径失效实机验证 | P1 |
 | UPD-01 | ✅ | AppImage 更新 feed | `latest-linux.yml` 生成（version/sha512/AppImage path）；`verify:linux-artifacts` 校验通过；上传/升级归 UPD-02/QA-06 | 已验（本地 feed） | P0 |
-| UPD-02 | 🟡 | Linux release 资产 | Linux publish 指向 Wandering233，新包更新源校验通过；release 工作流未执行 | 真实发版/下载/升级验证 | P0 |
+| UPD-02 | 🟡 | Linux release 资产 | 分支手动运行只打包、校验并上传 7 天预览产物；tag push 才发布，且要求 tag 与 package 版本一致 | 真实 tag Release、下载和升级验证 | P0 |
 | UPD-03 | ✅ | `APPIMAGE` 检测/手动更新 | 打包 Linux 无 `APPIMAGE` 时更新状态为 `error: unsupported`，UI 已加中/英/日文案；AppImage 才启用 | 已验 | P0 |
 | UPD-04 | ✅ | 更新签名/校验 | `latest-linux.yml` 提供 sha512；`verify:linux-artifacts` 校验宿主/产物校验和；脚本核对版本/路径/大小/AppImage sha512/完整宿主摘要/staging/更新源；无 GPG/minisign | 已验（sha512 校验） | P1 |
 | UPD-05 | 🟡 | Electron/宿主配套更新 | 本地完整 AppImage 1.3.7→1.3.8 已验：FUSE、宿主摘要与版本、健康确认、设置与会话读回 | 跨正式发行版的数据迁移及更换 Electron/宿主后的兼容性 | P1 |
@@ -472,6 +474,10 @@ hyprctl -j layers
 | QA-07 | ✅ | Linux CI | fork 上同一提交的 `node` 和 `native` 均通过 | 包含产物校验测试；发布仍归 UPD-02 | P0 |
 | QA-08 | ✅ | 无障碍/减少动画 | 非聚焦 overlay 保留；托盘/CLI 主动打开提醒中心，真实普通窗口 Tab/Enter/Space/Escape 通过；reduced-motion/高对比保留 | 键盘提醒入口已验；桌宠菜单键盘/IME 另列 OVL-21 | P2 |
 
+Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运行只上传 `linux-release-preview-<sha>`，不会创建 Release；从 tag 手动发布也必须显式勾选。tag push 会发布，但先校验 `v*` 标签与 `package.json.version` 一致。发布前 dry-run 首次因干净 runner 没有 Electron 二进制失败，第二次又在 root 拥有的 SUID sandbox 上执行版本探针失败；工作流现会先运行 `pnpm rebuild electron`，再用 `--no-sandbox` 仅做版本探测。回归测试由 17 项增至 18 项。
+
+[最终 dry-run](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46162623431) 在提交 `276132b0` 上完成 Linux 打包、产物校验和预览上传，发布步骤为 skipped，fork 的 release 数量保持 0。预览产物约 1.60 GB，保留到 2026-12-05。此后补入了只对 tag 生效的版本一致性检查；本地以 `v1.3.7` 对当前 `package.json` 验证通过，并由工作流解析测试覆盖。
+
 ## 后续方案与顺序
 
 后续按用户要求直接在主机 Hyprland 测试，不再创建嵌套环境。使用当前输出和个人设置；完整 Caelestia 的输出销毁、真实硬件热插拔、桌宠输入仍需单独验收。全屏游戏、锁屏、录屏授权不能由单测推导通过。
@@ -486,7 +492,7 @@ hyprctl -j layers
 | FOCUS-01/04 | activation token / 系统通知 action 接入 activation broker | 用户动作激活，后台不抢焦点；通知服务实测 |
 | WIN-05/06 | 分项探针检查剪贴板、对话框、拖放、密钥环、portal ScreenCast/desktopCapturer | 真实授权、失败/取消和重启恢复 |
 | UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
-| UPD-02 | 单独运行 release 工作流并检查 fork 上的发布资产 | 核对下载的 AppImage、tar.gz 和更新元数据 |
+| UPD-02 | 先确定新版本号和 tag；获得发布授权后再推送 tag，或从 tag 手动勾选发布 | 在 fork 核对 Release 中的 AppImage、tar.gz、更新元数据及实际下载升级 |
 | OVL-24/26 | arm64 工具链与目标机；旧 glibc 环境内重构建宿主/AppImage | 架构和动态依赖/运行兼容性，Arch 包不能代替旧发行版验收 |
 
 ## 开发检查
