@@ -2,7 +2,7 @@ import { app, BrowserWindow, screen } from "electron";
 import path from "node:path";
 import { PetOverlayHostClient } from "../pet-overlay/host-client";
 import { resolveOverlayHostBinary } from "../pet-overlay";
-import type { HostEvent } from "../pet-overlay/protocol";
+import { PROTOCOL_VERSION, pointerButtonName, type HostEvent } from "../pet-overlay/protocol";
 import {
   TOAST_MAX_WORKAREA_RATIO,
   TOAST_WINDOW_WIDTH,
@@ -134,7 +134,7 @@ export function createToastOverlayController(
       const pos = position();
       client.sendControl({
         type: "init",
-        protocol: 1,
+        protocol: PROTOCOL_VERSION,
         width: TOAST_WINDOW_WIDTH,
         height: contentHeight,
         x: pos.x,
@@ -170,7 +170,8 @@ export function createToastOverlayController(
       if (event.event === "motion" || event.event === "enter") {
         window.webContents.sendInputEvent({ type: "mouseMove", x, y });
       } else if (event.event === "down" || event.event === "up") {
-        const button = event.button === 0x111 ? "middle" : event.button === 0x112 ? "right" : "left";
+        const button = pointerButtonName(event.button);
+        if (!button) return;
         window.webContents.sendInputEvent({
           type: event.event === "down" ? "mouseDown" : "mouseUp",
           x, y, button, clickCount: 1,

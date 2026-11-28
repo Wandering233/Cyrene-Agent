@@ -83,16 +83,20 @@ mod tests {
         assert!(decode(b"{\"type\":\"quit\"}".to_vec()).unwrap_err().contains("truncated"));
     }
     #[test] fn invalid_dimensions_and_scale_are_rejected_before_allocation() {
-        for text in [r#"{"type":"init","width":0,"height":1,"x":0,"y":0}"#,
-            r#"{"type":"init","width":16384,"height":16384,"x":0,"y":0}"#,
-            r#"{"type":"init","width":1,"height":1,"x":0,"y":0,"scale":999}"#] {
+        for text in [r#"{"type":"init","protocol":1,"width":0,"height":1,"x":0,"y":0}"#,
+            r#"{"type":"init","protocol":1,"width":16384,"height":16384,"x":0,"y":0}"#,
+            r#"{"type":"init","protocol":1,"width":1,"height":1,"x":0,"y":0,"scale":999}"#] {
             assert!(decode(format!("{text}\n").into_bytes()).is_err());
         }
     }
     #[test] fn invalid_binary_header_fails_closed() {
-        let bad = b"{\"type\":\"frame\",\"width\":1,\"height\":0,\"stride\":4}\n";
+        let bad = b"{\"type\":\"frame\",\"seq\":0,\"width\":1,\"height\":0,\"stride\":4}\n";
         assert!(decode([INIT, bad].concat()).is_err());
         assert!(decode([INIT, b"{\"type\":\"show\"}\n"].concat()).is_ok());
+    }
+    #[test] fn missing_protocol_or_sequence_is_rejected() {
+        assert!(decode(b"{\"type\":\"init\",\"width\":2,\"height\":1,\"x\":0,\"y\":0}\n".to_vec()).is_err());
+        assert!(decode([INIT, b"{\"type\":\"frame\",\"width\":2,\"height\":1,\"stride\":8}\n"].concat()).is_err());
     }
     #[test] fn deterministic_stream_fuzz_never_panics() {
         let mut seed = 9u64;

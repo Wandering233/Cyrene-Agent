@@ -6,17 +6,25 @@ import { PetOverlayHostClient } from "./host-client";
 
 const tempDirs: string[] = [];
 
-function makeFakeHost(): string {
+function makeFakeHost(readyOverrides: { protocol?: number; version?: string } = { protocol: 1, version: "0.1.5" }): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-host-client-test-"));
   tempDirs.push(dir);
   const script = path.join(dir, "fake-host.mjs");
+  const readyLine = JSON.stringify({
+    type: "ready",
+    ...readyOverrides,
+    width: 400,
+    height: 500,
+    output: "TEST-1",
+    scale: 1,
+  });
   fs.writeFileSync(script, `#!/usr/bin/env node
 import net from "node:net";
 const index = process.argv.indexOf("--socket");
 const socketPath = process.argv[index + 1];
 const socket = net.createConnection(socketPath);
 socket.setEncoding("utf8");
-socket.write(JSON.stringify({ type: "ready", protocol: 1, width: 400, height: 500, output: "TEST-1", scale: 1 }) + "\\n");
+        socket.write(${JSON.stringify(readyLine)} + "\\n");
 let buffer = "";
 socket.on("data", (chunk) => {
   buffer += chunk;
@@ -80,6 +88,23 @@ describe("PetOverlayHostClient multi-instance", () => {
 });
 
 describe("PetOverlayHostClient failure paths", () => {
+  it.each([
+    [{ version: "0.1.4", protocol: 1 }, /HOST_VERSION_MISMATCH/],
+    [{ version: "0.1.5", protocol: 2 }, /PROTOCOL_MISMATCH/],
+    [{ protocol: 1 }, /HOST_VERSION_MISMATCH/],
+  ])("rejects invalid ready handshake %#", async (ready, expected) => {
+    const failures: Error[] = [];
+    const client = new PetOverlayHostClient(makeFakeHost(ready), {
+      onEvent: () => {},
+      onFailure: (error) => failures.push(error),
+      onLog: () => {},
+    });
+
+    await expect(client.start(1000)).rejects.toThrow(expected);
+    expect(failures.some((error) => expected.test(error.message))).toBe(true);
+    client.stop();
+  });
+
   it("reports a host error event and rejects startup", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-host-error-test-"));
     tempDirs.push(dir);

@@ -389,6 +389,9 @@ struct Overlay {
 
 impl Overlay {
     fn handle_inbound(&mut self, inbound: Inbound) {
+        if self.quit {
+            return;
+        }
         match inbound {
             Inbound::Control(control) => self.handle_control(control),
             Inbound::Frame(header, pixels) => self.handle_frame(header, pixels),
@@ -418,17 +421,15 @@ impl Overlay {
                 y,
                 output,
             } => {
-                if let Some(version) = protocol {
-                    if version != PROTOCOL_VERSION {
-                        self.writer.send(&HostEvent::Error {
-                            code: "PROTOCOL_MISMATCH".into(),
-                            message: format!(
-                                "host protocol {PROTOCOL_VERSION}, Electron protocol {version}"
-                            ),
-                        });
-                        self.stop();
-                        return;
-                    }
+                if protocol != PROTOCOL_VERSION {
+                    self.writer.send(&HostEvent::Error {
+                        code: "PROTOCOL_MISMATCH".into(),
+                        message: format!(
+                            "host protocol {PROTOCOL_VERSION}, Electron protocol {protocol}"
+                        ),
+                    });
+                    self.stop();
+                    return;
                 }
                 debug!("init {width}x{height} scale={scale:?} at ({x},{y}) output={output:?}");
                 self.x = x;

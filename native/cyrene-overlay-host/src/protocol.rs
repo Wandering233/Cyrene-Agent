@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Control {
     Init {
-        #[serde(default)]
-        protocol: Option<u32>,
+        protocol: u32,
         #[serde(default)]
         scale: Option<i32>,
         width: u32,
@@ -42,7 +41,6 @@ pub enum Control {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FrameHeader {
-    #[serde(default)]
     pub seq: u64,
     pub width: u32,
     pub height: u32,
@@ -135,11 +133,12 @@ mod tests {
     #[test]
     fn parses_init() {
         let c: Control = serde_json::from_str(
-            r#"{"type":"init","width":400,"height":500,"x":12,"y":34,"output":"HDMI-A-1"}"#,
+            r#"{"type":"init","protocol":1,"width":400,"height":500,"x":12,"y":34,"output":"HDMI-A-1"}"#,
         )
         .unwrap();
         match c {
             Control::Init {
+                protocol,
                 width,
                 height,
                 x,
@@ -147,7 +146,7 @@ mod tests {
                 output,
                 ..
             } => {
-                assert_eq!((width, height, x, y), (400, 500, 12, 34));
+                assert_eq!((protocol, width, height, x, y), (1, 400, 500, 12, 34));
                 assert_eq!(output.as_deref(), Some("HDMI-A-1"));
             }
             _ => panic!("wrong variant"),
@@ -157,11 +156,21 @@ mod tests {
     #[test]
     fn parses_frame_header_and_checks_stride() {
         let h: FrameHeader =
-            serde_json::from_str(r#"{"type":"frame","width":10,"height":5,"stride":48}"#).unwrap();
+            serde_json::from_str(r#"{"type":"frame","seq":0,"width":10,"height":5,"stride":48}"#).unwrap();
         assert_eq!(h.byte_len(), Some(240));
         let bad: FrameHeader =
-            serde_json::from_str(r#"{"type":"frame","width":10,"height":5,"stride":8}"#).unwrap();
+            serde_json::from_str(r#"{"type":"frame","seq":1,"width":10,"height":5,"stride":8}"#).unwrap();
         assert_eq!(bad.byte_len(), None);
+    }
+
+    #[test]
+    fn rejects_missing_protocol_and_frame_sequence() {
+        assert!(serde_json::from_str::<Control>(
+            r#"{"type":"init","width":400,"height":500,"x":12,"y":34}"#,
+        ).is_err());
+        assert!(serde_json::from_str::<FrameHeader>(
+            r#"{"type":"frame","width":10,"height":5,"stride":40}"#,
+        ).is_err());
     }
 }
 

@@ -6,7 +6,9 @@ import path from "node:path";
 import {
   encodeControl,
   encodeFrameHeader,
+  OVERLAY_HOST_VERSION,
   parseHostEvent,
+  PROTOCOL_VERSION,
   type ControlMessage,
   type HostEvent,
 } from "./protocol";
@@ -186,6 +188,18 @@ export class PetOverlayHostClient {
 
   private handleEvent(event: HostEvent): void {
     if (event.type === "ready") {
+      if (event.version !== OVERLAY_HOST_VERSION) {
+        this.fail(new Error(
+          `HOST_VERSION_MISMATCH: host ${event.version ?? "missing"}, expected ${OVERLAY_HOST_VERSION}`,
+        ));
+        return;
+      }
+      if (event.protocol !== PROTOCOL_VERSION) {
+        this.fail(new Error(
+          `PROTOCOL_MISMATCH: host ${event.protocol}, Electron ${PROTOCOL_VERSION}`,
+        ));
+        return;
+      }
       this.ready = true;
       this.waiter?.resolve();
       this.clearWaiter();
@@ -197,6 +211,7 @@ export class PetOverlayHostClient {
 
   private fail(error: Error): void {
     if (this.stopped) return;
+    this.ready = false;
     this.rejectWaiter(error);
     this.callbacks.onFailure(error);
   }

@@ -398,7 +398,8 @@ export class PetOverlayController {
 
   private isUnrecoverable(error: Error): boolean {
     return error.message.includes("LAYER_SHELL_UNAVAILABLE")
-      || error.message.includes("PROTOCOL_MISMATCH");
+      || error.message.includes("PROTOCOL_MISMATCH")
+      || error.message.includes("HOST_VERSION_MISMATCH");
   }
 
   private clearRestartTimers(): void {

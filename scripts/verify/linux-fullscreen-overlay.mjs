@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -87,20 +87,11 @@ const waitForColor = async (name, x, y, width, height, expected) => wait(async (
   const image = await capture(name, x, y, width, height);
   return colorNear(image.pixel(30, 30), expected) ? image : false;
 }, `${name} color`, 15000);
-const waitForOtherColor = async (name, x, y, width, height, color) => wait(async () => {
-  const image = await capture(name, x, y, width, height);
-  return colorNear(image.pixel(30, 30), color) ? false : image;
-}, `${name} clears color`, 15000);
-const candidateColors = [
-  { rgb: [0, 255, 0], bgra: [0, 255, 0, 255] },
-  { rgb: [255, 0, 255], bgra: [255, 0, 255, 255] },
-  { rgb: [0, 255, 255], bgra: [255, 255, 0, 255] },
-  { rgb: [255, 255, 0], bgra: [0, 255, 255, 255] },
-  { rgb: [255, 0, 0], bgra: [0, 0, 255, 255] },
-];
-const pickColor = (background) => candidateColors
-  .map((color) => ({ ...color, distance: color.rgb.reduce((sum, value, index) => sum + Math.abs(value - background[index]), 0) }))
-  .sort((left, right) => right.distance - left.distance)[0];
+const contrastingColor = (background) => {
+  const rgb = background.map((value) => value < 128 ? 255 : 0);
+  return { rgb, bgra: [rgb[2], rgb[1], rgb[0], 255] };
+};
+const countMatches = (text, expression) => [...text.matchAll(expression)].length;
 
 const send = (message) => socket.write(`${JSON.stringify(message)}\n`);
 const sendMaskedFrame = (seq, width, height, bgra) => {
@@ -133,15 +124,14 @@ try {
   await sleep(300);
   const backgroundOrigin = await capture("background-origin", 500, 300, 80, 100);
   const backgroundMoved = await capture("background-moved", 600, 400, 80, 100);
-  const firstColor = pickColor(backgroundOrigin.pixel(30, 30));
-  const preferredSecond = pickColor(backgroundMoved.pixel(30, 30));
-  const secondColor = preferredSecond.rgb.join(",") === firstColor.rgb.join(",")
-    ? candidateColors.find((color) => color.rgb.join(",") !== firstColor.rgb.join(","))
-    : preferredSecond;
+  const originBackground = backgroundOrigin.pixel(30, 30);
+  const movedBackground = backgroundMoved.pixel(30, 30);
+  const firstColor = contrastingColor(originBackground);
+  const secondColor = contrastingColor(movedBackground);
   sendMaskedFrame(1, 80, 100, firstColor.bgra);
-  const visible = await waitForColor("visible", 500, 300, 80, 100, firstColor.rgb);
+  await waitForColor("visible", 500, 300, 80, 100, firstColor.rgb);
   send({ type: "hide" });
-  await waitForOtherColor("transparent-origin", 500, 300, 80, 100, firstColor.rgb);
+  await waitForColor("transparent-origin", 500, 300, 80, 100, originBackground);
   send({ type: "show" });
   await waitForColor("reshown", 500, 300, 80, 100, firstColor.rgb);
   sendMaskedFrame(2, 80, 100, secondColor.bgra);
@@ -149,10 +139,10 @@ try {
 
   send({ type: "move", x: 600, y: 400 });
   await waitForColor("moved", 600, 400, 80, 100, secondColor.rgb);
-  assert.notDeepEqual((await capture("old", 500, 300, 80, 100)).pixel(30, 30), secondColor.rgb);
+  assertColorNear((await capture("old", 500, 300, 80, 100)).pixel(30, 30), originBackground, "old position restored background");
 
   send({ type: "hide" });
-  await waitForOtherColor("hidden", 600, 400, 80, 100, secondColor.rgb);
+  await waitForColor("hidden", 600, 400, 80, 100, movedBackground);
   send({ type: "show" });
   await waitForColor("shown", 600, 400, 80, 100, secondColor.rgb);
 
@@ -179,15 +169,22 @@ try {
   const parentPoolBytes = aligned(screenWidth * screenHeight * 4);
   const smallPetPoolBytes = aligned(80 * 100 * 4) * 2;
   const resizedPetPoolBytes = aligned(60 * 70 * 4) * 2;
-  assert.match(hostLog, new RegExp(`create_pool\\(wl_shm_pool@\\d+, \\d+, ${parentPoolBytes}\\)`), "single transparent parent buffer");
-  assert.match(hostLog, new RegExp(`create_pool\\(wl_shm_pool@\\d+, \\d+, ${smallPetPoolBytes}\\)`), "two small pet buffers");
-  assert.match(hostLog, new RegExp(`create_pool\\(wl_shm_pool@\\d+, \\d+, ${resizedPetPoolBytes}\\)`), "resized pet buffers");
-  assert.ok(!hostLog.includes(`resize(${parentPoolBytes * 2})`), "transparent parent pool unexpectedly doubled");
+  const parentPools = countMatches(hostLog, new RegExp(`create_pool\\(wl_shm_pool@\\d+, \\d+, ${parentPoolBytes}\\)`, "g"));
+  const parentBuffers = countMatches(hostLog, new RegExp(`create_buffer\\(wl_buffer@\\d+, 0, ${screenWidth}, ${screenHeight}, ${screenWidth * 4}, 0\\)`, "g"));
+  assert.ok(parentPools >= 1, "transparent parent pool was not created");
+  assert.equal(parentBuffers, parentPools, "each parent pool must contain exactly one fullscreen buffer");
+  assert.equal(countMatches(hostLog, new RegExp(`create_pool\\(wl_shm_pool@\\d+, \\d+, ${smallPetPoolBytes}\\)`, "g")), 1, "one small pet pool");
+  assert.equal(countMatches(hostLog, /create_buffer\(wl_buffer@\d+, \d+, 80, 100, 320, 0\)/g), 2, "two small pet buffers");
+  assert.equal(countMatches(hostLog, new RegExp(`create_pool\\(wl_shm_pool@\\d+, \\d+, ${resizedPetPoolBytes}\\)`, "g")), 1, "one resized pet pool");
+  assert.equal(countMatches(hostLog, /create_buffer\(wl_buffer@\d+, \d+, 60, 70, 240, 0\)/g), 2, "two resized pet buffers");
 
   const coredump = await exec("coredumpctl", ["--no-pager", "--since", `@${started}`, "list", "quickshell"], { env: { ...env, LC_ALL: "C.UTF-8" } }).catch((error) => error);
   if (/quickshell/.test(coredump.stdout ?? "")) throw new Error(`new Quickshell coredump: ${coredump.stdout}`);
   console.log(`[fullscreen-overlay] passed: local buffers, move/hide/show/resize/reconfigure on ${output.name}`);
   succeeded = true;
+} catch (error) {
+  await writeFile(path.join(root, "host.log"), hostLog).catch(() => {});
+  throw error;
 } finally {
   socket?.destroy();
   server?.close();

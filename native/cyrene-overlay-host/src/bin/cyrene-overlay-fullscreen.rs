@@ -3,9 +3,10 @@
 //!
 //! A standard xdg_toplevel is made fullscreen on one output. The parent surface
 //! stays transparent and hosts a pet-sized subsurface, so animation frames no
-//! longer copy across a full-output shm buffer. The pet's alpha input region
-//! gives positioning and click-through; the transparent parent rejects input
-//! without any layer-shell extension.
+//! longer copy across a full-output shm buffer. The transparent parent surface
+//! rejects input; the pet subsurface receives input only inside its alpha-shaped
+//! region, without requiring a layer-shell extension. Some compositors may still
+//! route input to the forced-fullscreen parent before the child hit test.
 
 #[path = "../alpha.rs"]
 mod alpha;
@@ -427,6 +428,9 @@ fn apply_input_rects(
 
 impl State {
     fn inbound(&mut self, inbound: Inbound) {
+        if self.quit {
+            return;
+        }
         match inbound {
             Inbound::Control(control) => self.control(control),
             Inbound::Frame(header, pixels) => self.frame(header, pixels),
@@ -452,15 +456,13 @@ impl State {
                 output,
                 ..
             } => {
-                if let Some(version) = protocol {
-                    if version != PROTOCOL_VERSION {
-                        self.writer.send(&HostEvent::Error {
-                            code: "PROTOCOL_MISMATCH".into(),
-                            message: format!("host {PROTOCOL_VERSION}, client {version}"),
-                        });
-                        self.stop();
-                        return;
-                    }
+                if protocol != PROTOCOL_VERSION {
+                    self.writer.send(&HostEvent::Error {
+                        code: "PROTOCOL_MISMATCH".into(),
+                        message: format!("host {PROTOCOL_VERSION}, client {protocol}"),
+                    });
+                    self.stop();
+                    return;
                 }
                 self.pet_w = width.max(1);
                 self.pet_h = height.max(1);

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostEvent, ControlMessage } from "./protocol";
 const state = vi.hoisted(() => ({
   events: [] as Array<{ callbacks: { onEvent(event: HostEvent): void; onFailure(error: Error): void }; controls: ControlMessage[]; args: string[] }>,
-  version: "0.1.5" as string | undefined,
+  version: "0.1.5" as string,
 }));
 vi.mock("electron", () => ({
   app: { getAppPath: () => "/test" },
@@ -84,10 +84,11 @@ describe("桌宠主进程与宿主契约", () => {
     expect(state.events[1].controls[1]).toEqual({ type: "layer", layer: "bottom" });
   });
   it.each([undefined, "0.1.1", "0.1.4"])("拒绝缺少或不匹配的宿主版本 %s", async (version) => {
-    state.version = version;
+    state.version = version as string;
     create();
     await Promise.resolve();
     expect(state.events[0].controls).toHaveLength(0);
+    expect(state.events).toHaveLength(1); // fixed version mismatch must not schedule retries
     await vi.advanceTimersByTimeAsync(4000);
     expect(state.events).toHaveLength(1);
   });

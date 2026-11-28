@@ -21,9 +21,12 @@ const qsSnapshot = async () => {
     .map(([pid, state]) => ({ pid: Number(pid), state }));
 };
 const initialQs = await qsSnapshot();
+const initialLiveQs = initialQs.filter(item => !item.state.startsWith("Z"));
+const observesQuickshell = initialLiveQs.length > 0;
 const initialQsPids = new Set(initialQs.map(item => item.pid));
 let lastQsCheck = 0;
 const checkQs = async () => {
+  if (!observesQuickshell) return;
   if (Date.now() - lastQsCheck < 250) return;
   lastQsCheck = Date.now();
   const current = await qsSnapshot();
@@ -77,10 +80,13 @@ try {
     await wait(() => electron.exitCode !== null || electron.signalCode !== null, "desktop input regression");
     console.log(logs.electron);
     assert.equal(electron.exitCode, 0, "desktop input fixture failed");
-    console.log("[window-input] host session and Quickshell remained healthy");
+    console.log(observesQuickshell
+      ? "[window-input] host session and Quickshell remained healthy"
+      : "[window-input] host session passed; Quickshell stability not observed because no live process existed");
   } else if (quickshellOnly) {
+    if (!observesQuickshell) throw new Error("No live Quickshell process was present to observe");
     await sleep(500); await checkQs();
-    console.log(`[overlay-lifecycle] host Quickshell observation passed: ${JSON.stringify(initialQs.filter(item => !item.state.startsWith("Z")))}`);
+    console.log(`[overlay-lifecycle] host Quickshell observation passed: ${JSON.stringify(initialLiveQs)}`);
   } else {
     const address = path.join(root, "h.sock");
     server = net.createServer((connection) => {
@@ -208,7 +214,9 @@ try {
       if (match) { layerSurfaces.delete(match[1]); configured.delete(match[1]); attached.delete(match[1]); }
     }
     assert.ok(attachments >= 6, `Only ${attachments} surface generations/remaps observed`);
-    console.log("[overlay-lifecycle] passed: cached frames, configure ordering, hide/show and Quickshell process stability");
+    console.log(observesQuickshell
+      ? "[overlay-lifecycle] passed: cached frames, configure ordering, hide/show and Quickshell process stability"
+      : "[overlay-lifecycle] passed: cached frames and hide/show; Quickshell stability not observed because no live process existed");
   }
   await checkQs();
   try {

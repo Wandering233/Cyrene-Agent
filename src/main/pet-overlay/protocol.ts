@@ -85,7 +85,7 @@ export interface FrameHeader {
 export interface ReadyEvent {
   type: "ready";
   protocol: number;
-  version?: string;
+  version: string;
   width: number;
   height: number;
   output: string | null;
