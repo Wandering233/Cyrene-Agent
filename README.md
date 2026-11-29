@@ -5,7 +5,7 @@
 
 `cyreneOnHyprland` 使用 Electron 离屏渲染与 Rust Wayland 宿主。桌宠、截图、快捷键、提醒中心、自启动、普通窗口和持续置顶已有 Hyprland 验证；热插拔、正式发布后的下载升级与硬件兼容性仍有缺口。
 
-2026-11-29 已同步上游 `master` 的 `c64a425a` 改动。Linux 分叉版本跟随上游核心版本并使用合法的 SemVer 后缀 `-l`，当前包版本为 `1.3.7-l`，界面显示为 `1.3.7l`。不要直接把 `1.3.7l` 写入 `package.json` 或 tag，Electron Builder 与自动更新器会拒绝该非 SemVer 版本。
+2026-11-29 已同步上游 `master` 的 `56be76ad` 改动。Linux 分叉版本跟随上游核心版本并使用合法的 SemVer 后缀 `-l`，当前包版本为 `1.3.7-l`，界面显示为 `1.3.7l`。不要直接把 `1.3.7l` 写入 `package.json` 或 tag，Electron Builder 与自动更新器会拒绝该非 SemVer 版本。
 
 安装、运行、86 项清单、验收证据、已修复问题和后续方案统一见 **[Linux / Hyprland 文档](docs/linux.md)**。验证范围限于 Hyprland；其他桌面/X11 不验。
 
