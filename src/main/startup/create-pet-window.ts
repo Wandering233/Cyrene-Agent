@@ -1,12 +1,22 @@
 import { app, BrowserWindow, screen } from "electron";
 import path from "node:path";
 import { IPC } from "../../shared/ipc-channels";
+import { attachHyprlandWindowPlacement } from "../linux/window-placement";
 import { createPetOverlayWindow, shouldUsePetOverlay } from "../pet-overlay";
 import { normalizeOutputLabel } from "../pet-overlay/output-position";
 
 /** 桌宠窗口的基础尺寸（zoom=1.0 时）。缩放因子改变窗口与模型尺寸，二者同步。 */
 export const PET_WINDOW_BASE_WIDTH = 400;
 export const PET_WINDOW_BASE_HEIGHT = 500;
+
+/** 创建、拖动和缩放桌宠时共用的窗口逻辑尺寸。 */
+export function getPetWindowSize(zoom = 1): { width: number; height: number } {
+  const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  return {
+    width: Math.round(PET_WINDOW_BASE_WIDTH * scale),
+    height: Math.round(PET_WINDOW_BASE_HEIGHT * scale),
+  };
+}
 
 /**
  * 仅创建阶段需要的 GeneralSettings 切片。
@@ -50,9 +60,8 @@ export function createPetWindow(
   const settings = ctx.loadGeneralSettings();
   const transparent = true;
   // 窗口实际尺寸随 petZoom 等比缩放；创建尺寸与离屏判定保持一致。
-  const zoom = typeof settings.petZoom === "number" && settings.petZoom > 0 ? settings.petZoom : 1;
-  const petWidth = Math.round(PET_WINDOW_BASE_WIDTH * zoom);
-  const petHeight = Math.round(PET_WINDOW_BASE_HEIGHT * zoom);
+  const zoom = Number.isFinite(settings.petZoom) && (settings.petZoom ?? 0) > 0 ? settings.petZoom! : 1;
+  const { width: petWidth, height: petHeight } = getPetWindowSize(zoom);
   let restoreX: number | undefined;
   let restoreY: number | undefined;
 
@@ -167,6 +176,13 @@ export function createPetWindow(
       sandbox: false,
     },
   });
+
+  attachHyprlandWindowPlacement(win, "pet", {
+    x: restoreX,
+    y: restoreY,
+    width: petWidth,
+    height: petHeight,
+  }, false);
 
   if (ctx.isDev) {
     win.loadURL("http://localhost:5173");

@@ -5,6 +5,7 @@ import { ArrowLeft, AudioLines, BarChart3, BookOpen, Bot, Boxes, Brain, FileText
 import { MCP } from "@lobehub/icons";
 import packageJson from "../../../../../package.json";
 import { normalizeUiThemeChoice, type UiThemeChoice } from "../../../../shared/ui-theme";
+import { formatDisplayVersion } from "../../../../shared/version";
 import {
   DEFAULT_MESSAGE_TYPOGRAPHY,
   MESSAGE_TYPOGRAPHY_RANGES,
@@ -319,7 +320,7 @@ export function AppearanceSettingsPage({ section, onSelectSection, onBackToWorks
         <SettingsNavItem section="disclaimer" currentSection={section} icon={<FileText size={18} strokeWidth={1.8} />} label={t("settingsPage.disclaimer.navLabel")} onSelect={selectSection} />
         </nav>
         <div className="cy-settings-sidebar__footer">
-          v{packageJson.version}
+          v{formatDisplayVersion(packageJson.version)}
           {versionTitleKey && ` · ${t(versionTitleKey)}`}
         </div>
       </aside>

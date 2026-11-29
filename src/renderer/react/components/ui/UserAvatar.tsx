@@ -10,6 +10,7 @@ import { useUserAvatar } from "../../hooks/useUserAvatar";
 import { useUserNickname } from "../../hooks/useUserNickname";
 import { setUiLocale, useTranslation } from "../../i18n";
 import { normalizeUiLanguage, type UiLanguage } from "../../../../shared/ui-language";
+import { formatDisplayVersion } from "../../../../shared/version";
 import { resolveAppUpdateView, resolveVersionTitleKey, WEBSITE_URL } from "../../features/settings/app-update-view";
 import { IssueReportDialog } from "./IssueReportDialog";
 import { NewsDialog } from "./NewsDialog";
@@ -190,7 +191,7 @@ export function UserAvatar({ label }: UserAvatarProps) {
               <Package size={16} aria-hidden="true" />
               <span>{t("ui.version.menuEntry")}</span>
               <span className="cy-user-menu__value">
-                v{version}
+                v{formatDisplayVersion(version)}
                 {versionTitleKey && ` · ${t(versionTitleKey)}`}
               </span>
               {updateView.badge && <span className="cy-user-menu__dot" aria-hidden="true" />}

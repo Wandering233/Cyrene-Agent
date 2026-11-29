@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import {
@@ -62,6 +62,38 @@ export interface ControlServer {
   close(): void;
 }
 
+function ensurePrivateControlDirectory(directory: string): void {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stats = lstatSync(directory);
+  if (!stats.isDirectory()) {
+    throw new Error(`control socket path is not a directory: ${directory}`);
+  }
+
+  const uid = process.getuid?.();
+  if (uid !== undefined && stats.uid !== uid) {
+    throw new Error(`control socket directory is not owned by uid ${uid}: ${directory}`);
+  }
+  if (process.platform !== "win32" && (stats.mode & 0o777) !== 0o700) {
+    throw new Error(`control socket directory must be 0700: ${directory}`);
+  }
+}
+
+function removeStaleControlSocket(socketPath: string): void {
+  try {
+    const stats = lstatSync(socketPath);
+    if (!stats.isSocket()) {
+      throw new Error(`refusing to replace non-socket control path: ${socketPath}`);
+    }
+    const uid = process.getuid?.();
+    if (uid !== undefined && stats.uid !== uid) {
+      throw new Error(`refusing to replace control socket owned by another uid: ${socketPath}`);
+    }
+    rmSync(socketPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
 /**
  * Tiny local control channel used when the desktop has no tray host.
  *
@@ -73,10 +105,12 @@ export function startControlServer(
   socketPath = resolveControlSocketPath(),
 ): ControlServer {
   try {
-    mkdirSync(path.dirname(socketPath), { recursive: true });
-    rmSync(socketPath, { force: true });
-  } catch {
-    // The listen below reports the actionable error.
+    ensurePrivateControlDirectory(path.dirname(socketPath));
+    removeStaleControlSocket(socketPath);
+  } catch (error) {
+    throw new Error(`failed to prepare control socket: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
   }
 
   const server = net.createServer((socket) => {

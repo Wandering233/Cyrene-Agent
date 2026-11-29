@@ -2,6 +2,8 @@
 
 更新于 **2026-11-29**。本文记录 `cyreneOnHyprland` 分支的 Linux 安装、验收和排障。
 
+上游基线为 `master@c64a425a`。Linux 分叉跟随上游核心版本并追加合法 SemVer 预发布后缀 `-l`，当前包版本为 `1.3.7-l`，界面显示为 `1.3.7l`；Git tag、更新元数据和运行时版本统一使用 `1.3.7-l`。
+
 ## 范围与现状
 
 使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.2 / Electron 44.7.2 / x64**；其他桌面及 X11 不验。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
@@ -42,7 +44,7 @@ pnpm run package:linux        # AppImage + tar.gz，本地构建，不发布
 pnpm run verify:linux-artifacts
 ```
 
-产物在 `release/`。打包时将 `resources/bin/linux/` 下的两个宿主、`cyrene-fd-bridge.node` 和 `SHA256SUMS` 放入包内 `resources/bin/`。校验检查版本、AppImage 路径、大小和 SHA-512，以及宿主摘要和更新源。Linux 更新源指向 `Wandering233/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新。正式发布和两版 AppImage 的完整升级仍待验收。
+产物在 `release/`。打包时将 `resources/bin/linux/` 下的两个宿主、`cyrene-fd-bridge.node` 和 `SHA256SUMS` 放入包内 `resources/bin/`。校验检查版本、AppImage 路径、大小和 SHA-512，以及宿主摘要和更新源。Linux 更新源指向 `Wandering233/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新。本地双版本整包替换、健康检查和回滚已验；正式发布后的真实下载与升级仍待验收。
 
 Hyprland 不在 Electron 默认识别的 Linux 桌面列表中，`safeStorage` 会退回 `basic_text`。应用在 `app.ready` 前显式选择 `gnome-libsecret`，用户传入 `--password-store` 时保留其选择。2026-11-29 在主机隔离用户目录中实测：频道密钥以 `enc:` 写入 `channels-settings.json`，应用重启后解密为原值；sticker 文件选择器打开了 `xdg-desktop-portal-gtk` 的 “Open File” 窗口。
 
@@ -140,20 +142,20 @@ CYRENE_PET_DMABUF=1 pnpm start
 
 | 检查 | 结果与适用范围 |
 |---|---|
-| 全量 JS/TS | 当前提交 `d4866b9b` 的 CI 为 7186 项通过、37 跳过；651 个文件通过、7 个跳过 |
+| 全量 JS/TS | 合并上游后本地 7630 项通过、50 跳过；677 个文件通过、8 个跳过 |
 | 产物校验回归 | 18 项通过，含发布 dry-run/tag 安全门、替换/截断、错误元数据、宿主/staging/更新源不符及安装 worker 缺失/旧版 |
 | 类型检查与构建 | main/preload/renderer、Vite/CLI/Rust 及 Linux 打包通过；有既有编译/大包警告 |
 | Rust | 当前提交 `d4866b9b` 的 layer 28 项、fullscreen 31 项通过，包含严格握手/帧序号、局部位图、池对齐、父/子坐标、旧路径裁剪、主触点/多点/取消边界 |
 | 桌宠与缩放 | 历史透明区域穿透、点击/拖拽、2x 与 1.25、位置保存通过；1.5 未单独验 |
 | 跨屏 | 历史右侧 1x→2x→1x 输入迁移通过；后期多次失败与 QS/锁屏异常并存，当前包交互需复测 |
 | 普通窗口 | 主机实测位置/模式恢复、项目聊天最大化/还原、音乐透明像素/显式激活/重建，以及提醒 fallback 不抢焦点；左侧 2x 为历史结果，当前单输出跳过 |
-| 快捷键 | 真实 Hyprland 注册、占用保护、修改、暂停/恢复、禁用/保存/退出解绑通过；portal 拒绝路径有测试 |
+| 快捷键 | 真实 Hyprland 注册、占用保护、修改、暂停/恢复、禁用/保存/退出解绑通过；异常退出遗留的动态绑定带归属标记，重启时只清理自身副本；portal 拒绝路径有测试 |
 | 截图与标注 | grim 全屏/区域/窗口与剪贴板有实测；矩形内部无对角线，同尺寸 PNG 与 0600、取消/撤销通过 |
 | Portal 截图 | `Screenshot` 交互请求经真实区域拖拽返回 response 0；输出 701×501 PNG，351,201 像素中 348,801 非黑 |
 | Toast | 历史右下角 440×100、点击激活；独立提醒窗口 Tab/Enter/Space/Escape 通过 |
 | 沙箱网络 | SRT + bubblewrap 真实 HTTPS：allowlist 内域名经父代理和 DNS 成功，改白名单后请求在父代理前被拒绝 |
 | 自启动/启动 | 较早 AppImage/目录版和 XDG autostart 有实测；提交 `52cf9b65` 的预览 AppImage 已通过 systemd 用户服务在当前 Hyprland 原生 Wayland 启动，控制接口与提醒/桌宠菜单/Toast/桌宠开关均成功 |
-| 最终本地包 | 2026-11-29：AppImage 1,486,051,248 字节、tar.gz 1,432,334,420 字节；宿主 0.2.0；AppImage 的版本/路径/大小/SHA-512/更新源通过；tar 完整 gzip 校验通过，`app.asar`、两宿主、fd bridge、worker 和 `SHA256SUMS` 的摘要及权限与最终打包目录一致 |
+| 最终本地包 | 2026-11-29：`1.3.7-l`（界面 `1.3.7l`），AppImage 1,487,962,392 字节、tar.gz 1,434,085,609 字节；宿主 0.2.0；AppImage 的版本/路径/大小/SHA-512/更新源通过；tar 完整 gzip 校验通过，`app.asar`、两宿主、fd bridge、worker 和 `SHA256SUMS` 的摘要及权限与最终打包目录一致 |
 | 前序 CI 预览包 | 2026-11-29 提交 `52cf9b65`：AppImage 809,533,388 字节、tar.gz 788,824,259 字节；`latest-linux.yml` 版本/路径/大小/SHA-512 与下载产物一致；临时 HOME/userData 启动后聊天、提醒中心、桌宠菜单窗口为原生 Wayland，两宿主存活，无新增 cyrene/QS core |
 | 性能 | 历史 60s 主进程 RSS -7.0%、CPU 6.7%、fd 157→156；4K@120Hz 输出、600×750 layer 10s 发送 551 帧 |
 
@@ -405,7 +407,7 @@ hyprctl -j layers
 | OVL-08 | ✅ | 跨输出拖拽 | 松手按全局指针迁移 surface；历史 1x→2x→1x 往返通过，后期复测被 QS/锁屏状态阻断 | 保留历史通过；环境恢复后复测当前修复包 | P1 |
 | OVL-09 | ✅ | `petAlwaysOnTop=false` 语义 | TS 协议和 controller 启动/切换/重启统一 bottom；真实宿主/AppImage bottom layer 通过 | 已验 | P1 |
 | OVL-10 | 🟡 | 全屏/锁屏/通知层级 | 主机中央 surface 光标/enter 和 5 次重显通过；旧角落超时已纠正为测试点问题，不能当作锁屏证据 | 全屏游戏/锁屏/通知中心/面板遮挡仍需逐项验证 | P1 |
-| OVL-11 | ✅ | 宿主崩溃自动重启/watchdog | 3 次退避重启（500/1500/3000ms）；实测 kill -9 后新宿主启动、layer/位置恢复；不可恢复错误直接回退 | 长时间 watchdog 仍可加强 | P1 |
+| OVL-11 | ✅ | 宿主崩溃自动重启/watchdog | 3 次退避重启（500/1500/3000ms）；实测 kill -9 后新宿主启动、layer/位置恢复；不可恢复错误直接回退；普通 Wayland 窗口回退同样通过 Hyprland 定位、拖动和位置保存 | 长时间 watchdog 仍可加强 | P1 |
 | OVL-12 | ✅ | 协议版本握手 | 真实宿主 e2e：`verify:overlay-protocol` 触发 `PROTOCOL_MISMATCH`；客户端握手/错误测试通过 | 已验（无能力协商） | P1 |
 | OVL-13 | ✅ | socket/多实例/stale 清理 | 唯一 socket（pid+时间+随机）、启动前清理 stale、0600、stop 删除；fake host 集成测试覆盖 | 已验 | P1 |
 | OVL-14 | 🟡 | shared texture/DMA-BUF 零拷贝 | feature-gated 原型：fd 跨进程、linear BGRA 导入、release ack、活动 renderer 输入/IPC、CPU 回退和真实 hide/show 已通；当前 Hyprland/AMD/Mesa E2E 重显约 0.3–0.4 秒。详见 [OVL-14 研究](design/2026-11-29-ovl14-linux-dmabuf-research.md) | 60s 压力、持续动画、fd/RSS、透明点击和 NVIDIA/Vulkan/arm64 矩阵未验；生产默认关闭 | P2 |
@@ -428,23 +430,23 @@ hyprctl -j layers
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
 | SHOT-01 | ✅ | portal 截图 | Hyprland 交互请求返回 response 0；UInput 选区生成 701×501、非黑 PNG；结果临时文件已清理 | Hyprland portal 已验；其他桌面范围外 | P0 |
-| SHOT-02 | ✅ | 全屏/区域/窗口截图 | Hyprland：grim 全屏/区域实测；`screenshot-window` 在 activewindow 为空时回退 cursor+clients，实机捕获 1019×1374 窗口 PNG | 已验 | P0 |
+| SHOT-02 | ✅ | 全屏/区域/窗口截图 | Hyprland：grim 全屏/区域实测；`screenshot-window` 在 activewindow 为空时只考虑当前工作区、mapped 且未隐藏的窗口，并按 `focusHistoryID` 选择栈顶项；实机捕获 1019×1374 窗口 PNG | 已验 | P0 |
 | SHOT-03 | ✅ | 截图标注 | 矩形对角线已修复；撤销/保存/取消单测和真实 PNG 像素/0600 验证通过 | 当前工具已验；文字/马赛克可后续 | P0 |
 | SHOT-04 | ✅ | 剪贴板/文件保存 | 截图/标注写入 userData/screenshots；热键 ClipboardItem 写剪贴板（Electron 实测读回 image/png）；标注保存实测 | 已验 | P0 |
 | SHOT-05 | ✅ | 多屏/HiDPI 截图 | 多输出 grim 全屏 6396×2984；HEADLESS 2x 输出截图正常；区域选择修复后真实产出 PNG | 已验（未暴露单输出选择） | P0 |
 | SHOT-06 | ✅ | 截图后端选择 | Hyprland 且有 grim 时走 grim/slurp；其他情况走 portal | Hyprland 路径已验，未做其他桌面验收 | P1 |
-| SHOT-07 | ✅ | 全局截图热键 | hl.bind→控制 socket→grim，uinput 实键产生 PNG | Hyprland 路径已验 | P0 |
+| SHOT-07 | ✅ | 全局截图热键 | hl.bind→控制 socket→grim，uinput 实键产生 PNG；绑定带归属标记，重启只清理自身残留；`Page_Up`/`Page_Down`/`Return`/`BackSpace` 等 keysym 已映射 | Hyprland 路径已验 | P0 |
 | SHOT-08 | ✅ | 权限/隐私/临时文件 | 0600；portal 原文件删除；启动清理 7 天/100 个；标注取消清理原图；无独立权限弹窗 | 已验（无权限弹窗） | P1 |
-| TOAST-01 | ✅ | Toast 使用原生 overlay host | 真实主应用 `control toast-test` 触发：offscreen toast 页 → layer host，内容截图有 1229 色；普通 BrowserWindow 仍为 fallback | 已验 | P0 |
+| TOAST-01 | ✅ | Toast 使用原生 overlay host | 真实主应用 `control toast-test` 触发：offscreen toast 页 → layer host，内容截图有 1229 色；宿主退出后按 500/1500/3000ms 有界重连，重显可重置重试状态 | 宿主动画恢复仍需真实强杀复测 | P0 |
 | TOAST-02 | ✅ | Toast 光标/角落定位 | 实测 layer 位于 [1798,1392,440,100]（右下角）；高度协议 28/58/100 正常 | 单屏已验；多屏定位仍需复测 | P0 |
 | TOAST-03 | ✅ | Toast 穿透/点击 | 点击卡片中心后聊天窗口被激活（`昔涟 · 聊天（React）`）；host alpha input region + 指针转发生效 | 已验 | P0 |
-| GS-01 | ✅ | 直接接 GlobalShortcuts portal | 打包版+desktop 文件：portal 注册成功；合成 Activated 触发后 `startFromHotkey` 生成截图 PNG；仅 Hyprland | 已验（合成 Activated） | P0 |
+| GS-01 | ✅ | 直接接 GlobalShortcuts portal | 打包版+desktop 文件：portal 注册成功；BindShortcuts 结果必须包含请求的 `screenshot` ID；合成 Activated 触发后 `startFromHotkey` 生成截图 PNG；仅 Hyprland | 已验（合成 Activated） | P0 |
 | GS-02 | ✅ | 授权/冲突/拒绝 | 组合键校验、Hyprland 占用检查、portal 拒绝不绕过；启用开关、配置失败恢复、错误提示回归通过 | 当前 Hyprland 范围已验；其他 DE 授权未验 | P0 |
 | GS-03 | ✅ | 真实按键触发验证 | Hyprland `hl.bind` + uinput Alt+Shift+S 生成截图；portal 合成 Activated 也生成截图；真实物理键盘未人工按压 | 已验（Hyprland） | P0 |
 | GS-04 | ✅ | per-DE 兜底 | Hyprland `hl.bind` 实机按键生成截图；其他 DE 按用户要求不验证 | 已验（仅 Hyprland） | P1 |
 | GS-05 | ✅ | 快捷键录制/设置/持久化 | 录制 key/code、Esc/失焦/卸载恢复，应用后等待后端完成保存；冲突/禁用/恢复单测与真实绑定检查通过 | 已验 | P1 |
 | TRAY-01 | ✅ | 托盘宿主检测 | gdbus NameHasOwner 与单测通过，历史 quickshell 托盘宿主可用 | QS 崩溃/无宿主时用 control；异常后需复核托盘 | P0 |
-| TRAY-02 | ✅ | 无托盘降级入口 | 新增 `cyrene control` CLI + `$XDG_RUNTIME_DIR/cyrene-control.sock`（0600）；实测 `control show-chat` 打开聊天窗 | 已验 | P0 |
+| TRAY-02 | ✅ | 无托盘降级入口 | `cyrene control` 使用 `$XDG_RUNTIME_DIR/cyrene-control.sock`（0600）；缺少运行时目录时回退到 UID 专属 0700 目录；实测 `control show-chat` 打开聊天窗 | 已验 | P0 |
 | TRAY-03 | ➖ | GNOME AppIndicator 提示 | GNOME 专属；按范围不做 | 不适用 | P1 |
 | FOCUS-01 | 🟡 | `xdg-activation` 支持 | Electron 44/Chromium 会使用通知 `ActivationToken` 和托盘 `ProvideXdgActivationToken` 设置下一窗口 token；当前 QS 0.3.2 只声明通知信号而未发送 | 等待 QS 上游合并 [PR #1351](https://github.com/quickshell-mirror/quickshell/pull/1351) 后实测通知焦点；不使用 `hyprctl focuswindow` 伪造 | P0 |
 | FOCUS-02 | ✅ | 后台主动弹窗焦点 | Toast overlay 非聚焦、不抢焦点；点击激活聊天；未用 xdg-activation token | 已验（不抢焦点策略） | P0 |
@@ -519,7 +521,7 @@ CYRENE_SANDBOX_NO_PROXY=localhost,.internal.example.com
 | QA-03 | ✅ | 资源采样 | 历史 60s 主进程 RSS -7.0%、CPU 6.7%、fd 157→156 | 仅短时主进程采样；QS 异常期间数据不能代表正常桌面 | P1 |
 | QA-04 | ✅ | 失败路径 | 新回归会捕获 QS crash/restart 与 Wayland 协议错误； fake host 覆盖：协议错、启动超时、二进制 spawn 失败、ready 前退出；0600/停止/清理 | 已验（Hyprland fake host） | P1 |
 | QA-05 | ✅ | 协议流/边界 | 两宿主共用 Decoder：有界行、分片/合并、截断、frame-before-init、seq 重复/倒序、尺寸/缩放验证、2000 例流 fuzz；真实宿主测试通过 | 当前协议测试已验；长期 fuzz 可增强 | P2 |
-| QA-06 | ✅ | 本地打包产物 | `d4866b9b` 最终 AppImage/tar.gz 已完成摘要、更新源、gzip 完整性和关键成员/权限比对；当前 Hyprland 启动、普通窗口、控制接口、两宿主和 fd bridge 通过 | 输入/升级/旧发行版另列 | P1 |
+| QA-06 | ✅ | 本地打包产物 | `1.3.7-l` 最终 AppImage/tar.gz 已完成摘要、更新源、gzip 完整性和关键成员/权限比对；最终 `linux-unpacked` 在当前 Hyprland 启动并进入 ready，普通窗口、控制接口、两宿主和 fd bridge 通过 | 输入/升级/旧发行版另列 | P1 |
 | QA-07 | ✅ | Linux CI | fork 上同一提交的 `node` 和 `native` 均通过 | 包含产物校验测试；发布仍归 UPD-02 | P0 |
 | QA-08 | ✅ | 无障碍/减少动画 | 非聚焦 overlay 保留；托盘/CLI 主动打开提醒中心，真实普通窗口 Tab/Enter/Space/Escape 通过；reduced-motion/高对比保留 | 键盘提醒入口已验；桌宠菜单键盘/IME 另列 OVL-21 | P2 |
 

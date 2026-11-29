@@ -120,6 +120,28 @@ describe("截图按键配置 IPC", () => {
     expect([...mocks.active]).toEqual(["Alt+Shift+S"]); expect(h.saved).not.toHaveBeenCalled();
     await h.service.shutdown();
   });
+
+  it("portal 返回缺少截图快捷键时按拒绝处理", async () => {
+    const h = ipcHarness(); mocks.failures.add("Control+Shift+S");
+    mocks.portalBind.mockRejectedValue(Object.assign(
+      new Error("GlobalShortcuts did not bind requested shortcut(s): screenshot"),
+      { code: "denied" },
+    ));
+    expect(await h.configure({ accelerator: "Control+Shift+S", enabled: true }))
+      .toMatchObject({ ok: false, error: "denied" });
+    expect(mocks.fallback).not.toHaveBeenCalled();
+    expect([...mocks.active]).toEqual(["Alt+Shift+S"]);
+    await h.service.shutdown();
+  });
+
+  it("portal 确认绑定截图快捷键后标记 active", async () => {
+    const h = ipcHarness(); mocks.failures.add("Control+Shift+S");
+    mocks.portalBind.mockResolvedValue(undefined);
+    expect(await h.configure({ accelerator: "Control+Shift+S", enabled: true }))
+      .toMatchObject({ ok: true, status: { phase: "active", backend: "portal" } });
+    expect(mocks.fallback).not.toHaveBeenCalled();
+    await h.service.shutdown();
+  });
   it("保存失败会撤销新注册", async () => {
     const h = ipcHarness(); h.saved.mockImplementation(() => { throw new Error("disk failed"); });
     expect(await h.configure({ accelerator: "Control+Shift+S", enabled: true })).toMatchObject({ ok: false });

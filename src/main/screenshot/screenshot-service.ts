@@ -43,20 +43,29 @@ export interface ScreenshotImageProbe {
   getSize(): { width: number; height: number };
 }
 
+function pathApiFor(value: string): typeof path.posix {
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/.test(value) ? path.win32 : path;
+}
+
+function fileUrlFor(filePath: string): string {
+  return pathToFileURL(filePath, { windows: pathApiFor(filePath) === path.win32 }).toString();
+}
+
 export function validateScreenshotInsert(
   data: ScreenshotInsertCandidate,
   screenshotDirectory: string,
   loadImage: (filePath: string) => ScreenshotImageProbe,
 ): ScreenshotInsertData | null {
-  const root = path.resolve(screenshotDirectory);
-  const filePath = path.resolve(data.filePath);
-  const relative = path.relative(root, filePath);
+  const pathApi = pathApiFor(screenshotDirectory);
+  const root = pathApi.resolve(screenshotDirectory);
+  const filePath = pathApi.resolve(data.filePath);
+  const relative = pathApi.relative(root, filePath);
   if (
     relative.length === 0
     || relative === ".."
-    || relative.startsWith(`..${path.sep}`)
-    || path.isAbsolute(relative)
-    || path.extname(filePath).toLowerCase() !== ".png"
+    || relative.startsWith(`..${pathApi.sep}`)
+    || pathApi.isAbsolute(relative)
+    || pathApi.extname(filePath).toLowerCase() !== ".png"
   ) {
     return null;
   }
@@ -75,7 +84,7 @@ export function validateScreenshotInsert(
   return {
     ...data,
     filePath,
-    previewUrl: pathToFileURL(filePath).toString(),
+    previewUrl: fileUrlFor(filePath),
   };
 }
 
@@ -133,7 +142,7 @@ export function createScreenshotService(deps: ScreenshotServiceDeps): Screenshot
           width: result.width,
           height: result.height,
           mime: "image/png",
-          previewUrl: pathToFileURL(filePath).toString(),
+          previewUrl: fileUrlFor(filePath),
           hasAnnotations,
         });
         return { ok: true };
@@ -151,7 +160,7 @@ export function createScreenshotService(deps: ScreenshotServiceDeps): Screenshot
         width: result.width,
         height: result.height,
         mime: result.mime,
-        previewUrl: pathToFileURL(result.filePath).toString(),
+        previewUrl: fileUrlFor(result.filePath),
         hasAnnotations: result.hasAnnotations,
       });
       return { ok: true };

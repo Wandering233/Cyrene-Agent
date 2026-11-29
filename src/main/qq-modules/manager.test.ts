@@ -15,6 +15,13 @@ function setup(options: Partial<ConstructorParameters<typeof QqModuleManager>[0]
 }
 afterEach(async () => { await Promise.all(managers.splice(0).map((m) => m.stop())); });
 describe("QQ host runtime manager", () => {
+  it.each(["", " ", "\t\u00a0"])("rejects blank token before spawning a candidate: %j", async (accessToken) => {
+    const createTransport = vi.fn(() => new FakeTransport());
+    const { manager } = setup({ getConfiguration: () => ({ ...configuration(), credentials: { accessToken } }), createTransport });
+    await manager.start();
+    expect(manager.getState().phase).toBe("config-missing");
+    expect(createTransport).not.toHaveBeenCalled();
+  });
   it("does no work on construction; missing/disabled modules do not start or download", async () => {
     const getConfiguration = vi.fn(configuration); const createTransport = vi.fn(() => new FakeTransport());
     const { manager } = setup({ getConfiguration, createTransport });
@@ -26,7 +33,7 @@ describe("QQ host runtime manager", () => {
     await Promise.all([manager.start(), manager.start()]); expect(createTransport).toHaveBeenCalledOnce();
     expect(manager.getState().phase).toBe("running");
   });
-  it("does not release credentials before compatible hello, and requires pin/non-loopback token", async () => {
+  it("does not release credentials before compatible hello, and requires a pin and numeric loopback host", async () => {
     const { peer, manager } = setup();
     peer.behavior = (req) => peer.reply(req, { moduleId: "qfca", moduleVersion: "0.1.0", apiSupport: { major: 2, minMinor: 0, maxMinor: 0 } });
     await manager.start(); expect(manager.getState().phase).toBe("incompatible");
@@ -36,6 +43,13 @@ describe("QQ host runtime manager", () => {
       const broken = setup({ getConfiguration: () => ({ config, credentials: { accessToken: "" } }) });
       await broken.manager.start(); expect(broken.manager.getState().phase).toBe("config-missing"); expect(broken.peer.messages).toHaveLength(0);
     }
+  });
+  it.each(["0.0.0.0", "172.20.0.1", "192.168.1.2", "localhost", "[::1]", "::127.0.0.1"])("rejects %s before creating transport even with a token", async (host) => {
+    const createTransport = vi.fn(() => new FakeTransport());
+    const { manager } = setup({ getConfiguration: () => ({ ...configuration(), config: { ...configuration().config, listen: { host, port: 30001 } } }), createTransport });
+    await manager.start();
+    expect(manager.getState().phase).toBe("config-missing");
+    expect(createTransport).not.toHaveBeenCalled();
   });
   it("owns channel identity, derives mentions and awaits full dispatch without resending return value", async () => {
     const { peer, manager } = setup(); const adapter = new QqModuleAdapter(manager);
@@ -126,6 +140,26 @@ describe("QQ host runtime manager", () => {
     expect(peers[1].messages.filter((m) => m.method === "send")).toHaveLength(0);
     peers[0].event("status", { phase: "running", selfId: "999", connectionEpoch: 9 });
     expect(manager.getState().phase).toBe("running");
+  });
+  it("starts after confirmed exit without draining an old text handler", async () => {
+    const peers: FakeTransport[] = [];
+    const { manager } = setup({ createTransport: () => { const peer = new FakeTransport(); peers.push(peer); return peer; }, drainTimeoutMs: undefined });
+    let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+    const handler = vi.fn(async () => { await gate; return manager.send(outgoing()).then((result) => { expect(result.outcome).toBe("failed"); return null; }); });
+    manager.onMessage = handler;
+    await manager.start();
+    peers[0].event("inbound", inbound());
+    expect(handler).toHaveBeenCalledOnce();
+    peers[0].crash();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const starting = manager.start();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(peers).toHaveLength(2);
+      expect(manager.getState()).toMatchObject({ phase: "running", runtimeEpoch: 2 });
+    } finally { release(); await starting; vi.useRealTimers(); }
+    await handler.mock.results[0].value;
+    expect(peers[1].messages.some((request) => request.method === "send")).toBe(false);
   });
   it("reports post-dispatch timeout/crash as unknown without retrying", async () => {
     const { peer, manager } = setup({ requestTimeoutMs: 10, sendTimeoutMs: 10 }); await manager.start();

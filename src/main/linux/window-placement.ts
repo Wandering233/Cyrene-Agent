@@ -49,6 +49,15 @@ export async function readHyprlandWindowClient(window: BrowserWindow): Promise<H
   return matchClient(JSON.parse(await run(["-j", "clients"])), window);
 }
 
+/** Move a native Wayland BrowserWindow through Hyprland's IPC surface. */
+export async function moveHyprlandWindow(window: BrowserWindow, bounds: WindowBounds): Promise<boolean> {
+  if (process.platform !== "linux" || !process.env.HYPRLAND_INSTANCE_SIGNATURE || window.isDestroyed()) return false;
+  const client = await readHyprlandWindowClient(window);
+  if (!client) return false;
+  await placeHyprlandWindow(client, bounds);
+  return true;
+}
+
 export async function readWindowBounds(window: BrowserWindow | null): Promise<WindowBounds | undefined> {
   if (!window || window.isDestroyed()) return;
   if (process.platform === "linux" && process.env.HYPRLAND_INSTANCE_SIGNATURE) {

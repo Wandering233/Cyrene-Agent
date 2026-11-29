@@ -8,6 +8,11 @@
 export const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
+/** Linux 分叉的 SemVer 预发布分隔符在用户界面省略，例如 1.3.7-l → 1.3.7l。 */
+export function formatDisplayVersion(version: string): string {
+  return version.trim().replace(/-l(?=$|[.+-])/, "l");
+}
+
 /** 判断字符串是否为合法的插件版本号（如 "0.1.0"、"2.0.0-beta.1"） */
 export function isValidPluginVersion(v: string): boolean {
   return typeof v === "string" && SEMVER_PATTERN.test(v.trim());

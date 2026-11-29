@@ -40,6 +40,11 @@ beforeEach(async () => {
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
 test("完整产物通过", async () => { assert.deepEqual((await verify()).errors, []); });
+test("Linux 分叉版本保留合法 SemVer 的 -l 后缀", async () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const pkg = JSON.parse(await readFile(path.join(repoRoot, "package.json"), "utf8"));
+  assert.match(pkg.version, /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-l$/);
+});
 test("缺失安装 worker 会拒绝产物", async () => {
   await rm(path.join(binDir,"appimage-worker.py"));
   assert.ok((await verify()).errors.some(error=>error.includes("appimage-worker.py")));

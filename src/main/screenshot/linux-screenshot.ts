@@ -60,22 +60,33 @@ export async function captureLinuxScreenshot(
         } else {
           // Layer-shell overlays can make activewindow null. Fall back to the
           // topmost ordinary client under the cursor.
-          const [cursor, clients] = await Promise.all([
+          const [cursor, clients, workspace] = await Promise.all([
             run("hyprctl", ["-j", "cursorpos"]),
             run("hyprctl", ["-j", "clients"]),
+            run("hyprctl", ["-j", "activeworkspace"]),
           ]);
           const point = JSON.parse(cursor.stdout) as { x?: number; y?: number };
+          const activeWorkspace = JSON.parse(workspace.stdout) as { id?: number };
           const list = JSON.parse(clients.stdout) as Array<{
-            at?: [number, number]; size?: [number, number]; hidden?: boolean;
+            at?: [number, number];
+            size?: [number, number];
+            hidden?: boolean;
+            mapped?: boolean;
+            focusHistoryID?: number;
+            workspace?: { id?: number };
           }>;
-          const hit = list.filter((client) => {
-            if (client.hidden) return false;
+          const hits = list.filter((client) => {
+            if (client.hidden || client.mapped === false) return false;
+            if (typeof activeWorkspace.id !== "number" || client.workspace?.id !== activeWorkspace.id) return false;
             if (!Array.isArray(client.at) || !Array.isArray(client.size)) return false;
             const [x, y] = client.at;
             const [w, h] = client.size;
             return typeof point.x === "number" && typeof point.y === "number"
               && point.x >= x && point.x < x + w && point.y >= y && point.y < y + h;
-          }).sort((a, b) => (a.size![0] * a.size![1]) - (b.size![0] * b.size![1]))[0];
+          });
+          const ranked = hits.filter((client) => typeof client.focusHistoryID === "number" && client.focusHistoryID >= 0)
+            .sort((a, b) => a.focusHistoryID! - b.focusHistoryID!);
+          const hit = ranked[0] ?? (hits.length === 1 ? hits[0] : undefined);
           if (!hit) throw new Error("no window under cursor");
           geometry = `${hit.at![0]},${hit.at![1]} ${hit.size![0]}x${hit.size![1]}`;
         }

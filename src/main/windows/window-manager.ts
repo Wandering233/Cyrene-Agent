@@ -1,7 +1,8 @@
 import { app, BrowserWindow, screen, type NativeImage } from "electron";
 import { withLinuxCursorFallback } from "../linux/cursor-position";
+import { moveHyprlandWindow } from "../linux/window-placement";
 import { IPC } from "../../shared/ipc-channels";
-import { createPetWindow, PET_WINDOW_BASE_HEIGHT, PET_WINDOW_BASE_WIDTH, type PetWindowSettingsSlice } from "../startup/create-pet-window";
+import { createPetWindow, getPetWindowSize, type PetWindowSettingsSlice } from "../startup/create-pet-window";
 import {
   createCallWindow,
   createReactChatWindowShell,
@@ -16,6 +17,7 @@ import { CHAT_READY_TIMEOUT_MS, loadWindowForStartup } from "./startup-window-lo
 import { createMusicPlayerWindow } from "./create-music-player-window";
 import { broadcastToAllWindows } from "./broadcast";
 import { PetWindowMoveController } from "../pet-window-movement";
+import { normalizeOutputLabel } from "../pet-overlay/output-position";
 import { getPetOverlay } from "../pet-overlay";
 import { hasCurrentDisclaimerConsent as isCurrentDisclaimerConsent } from "../../shared/disclaimer";
 import { setHyprlandWindowAlwaysOnTop } from "../linux/hyprland-always-on-top";
@@ -81,8 +83,26 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
 
   const petWindowMoveController = new PetWindowMoveController(
     () => petWindow,
+    () => getPetWindowSize(options.loadPetWindowSettingsSlice().petZoom),
     (position) => {
-      options.persistPetWindowPosition(position);
+      const display = screen.getDisplayMatching({
+        ...position,
+        ...getPetWindowSize(options.loadPetWindowSettingsSlice().petZoom),
+      });
+      options.persistPetWindowPosition(position, normalizeOutputLabel(display.label));
+    },
+    undefined,
+    (window, bounds) => {
+      if (process.platform !== "linux" || !process.env.HYPRLAND_INSTANCE_SIGNATURE) {
+        window.setBounds(bounds, false);
+        return;
+      }
+      return moveHyprlandWindow(window as BrowserWindow, bounds).then((moved) => {
+        if (!moved) window.setBounds(bounds, false);
+      }).catch((error) => {
+        console.warn("[WindowManager] Hyprland pet move failed, falling back:", error);
+        window.setBounds(bounds, false);
+      });
     },
   );
 
@@ -413,9 +433,8 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         overlay.setZoom(zoom);
         return;
       }
-      const width = Math.round(PET_WINDOW_BASE_WIDTH * zoom);
-      const height = Math.round(PET_WINDOW_BASE_HEIGHT * zoom);
-      win.setSize(width, height);
+      const [x, y] = win.getPosition();
+      win.setBounds({ x, y, ...getPetWindowSize(zoom) }, false);
       if (!win.isDestroyed()) {
         win.webContents.send(IPC.PET_ZOOM, zoom);
       }

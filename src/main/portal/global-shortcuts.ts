@@ -11,6 +11,13 @@ export interface PortalActivation {
   timestamp: number;
 }
 
+export class PortalShortcutsError extends Error {
+  constructor(readonly code: "denied" | "unavailable", message: string) {
+    super(message);
+    this.name = "PortalShortcutsError";
+  }
+}
+
 const PORTAL_BUS = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH = "/org/freedesktop/portal/desktop";
 const SHORTCUTS_INTERFACE = "org.freedesktop.portal.GlobalShortcuts";
@@ -23,6 +30,33 @@ const SESSION_XML = `<?xml version="1.0"?>
 interface RequestResponse {
   response: number;
   results: Record<string, unknown>;
+}
+
+function unwrapVariant(value: unknown): unknown {
+  let current = value;
+  while (current && typeof current === "object" && "value" in current) {
+    current = (current as { value?: unknown }).value;
+  }
+  return current;
+}
+
+/** Decode the portal's `a(sa{sv})` shortcut result across dbus-next wrapper shapes. */
+export function decodeBoundShortcutIds(results: Record<string, unknown>): Set<string> {
+  const raw = unwrapVariant(results.shortcuts);
+  if (!Array.isArray(raw)) return new Set();
+  const ids = new Set<string>();
+  for (const value of raw) {
+    const item = unwrapVariant(value);
+    const id = typeof item === "string"
+      ? item
+      : Array.isArray(item) && typeof unwrapVariant(item[0]) === "string"
+        ? unwrapVariant(item[0]) as string
+        : item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string"
+          ? (item as { id: string }).id
+          : undefined;
+    if (id) ids.add(id);
+  }
+  return ids;
 }
 
 /** Convert an Electron accelerator to the portal trigger syntax. */
@@ -87,7 +121,7 @@ export class GlobalShortcutsPortal {
     if (!handle) throw new Error("GlobalShortcuts CreateSession returned no session handle");
     this.sessionHandle = handle;
 
-    await this.callRequest("BindShortcuts", [
+    const bindResult = await this.callRequest("BindShortcuts", [
       handle,
       shortcuts.map((shortcut) => [
         shortcut.id,
@@ -101,6 +135,14 @@ export class GlobalShortcutsPortal {
       "",
       { handle_token: new dbus.Variant("s", this.token("bind")) },
     ]);
+    const boundIds = decodeBoundShortcutIds(bindResult);
+    const missing = shortcuts.map(({ id }) => id).filter((id) => !boundIds.has(id));
+    if (missing.length > 0) {
+      throw new PortalShortcutsError(
+        "denied",
+        `GlobalShortcuts did not bind requested shortcut(s): ${missing.join(", ")}`,
+      );
+    }
   }
 
   onActivated(listener: (activation: PortalActivation) => void): () => void {
@@ -159,7 +201,11 @@ export class GlobalShortcutsPortal {
     }
     const response = await this.waitForResponse(handle);
     if (response.response !== 0) {
-      throw new Error(`GlobalShortcuts ${method} failed with response ${response.response}`);
+      const code = response.response === 1 ? "denied" : "unavailable";
+      throw new PortalShortcutsError(
+        code,
+        `GlobalShortcuts ${method} failed with response ${response.response}`,
+      );
     }
     return response.results;
   }

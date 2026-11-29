@@ -227,7 +227,8 @@ export function initializeScreenshotService(
         } catch (error) {
           await portal?.close().catch(() => {});
           if (attempt !== portalAttempt) return false;
-          const denied = error instanceof Error && /denied|cancel|response\s*[12]/i.test(error.message);
+          const denied = (!!error && typeof error === "object" && (error as { code?: unknown }).code === "denied")
+            || (error instanceof Error && /denied|cancel|response\s*1/i.test(error.message));
           if (denied) {
             setShortcutStatus({ phase: "error", accelerator, error: "denied" });
             return false;

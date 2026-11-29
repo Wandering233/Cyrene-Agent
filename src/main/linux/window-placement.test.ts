@@ -8,7 +8,7 @@ vi.mock("node:child_process", () => ({ execFile: (_name: string, args: string[],
   if (args[0] === "-j") { callback(null, JSON.stringify(mocks.clients)); return; }
   mocks.execute(args); callback(null, "ok");
 } }));
-import { attachHyprlandWindowPlacement, fitWindowBounds, placeHyprlandWindow, readWindowBounds } from "./window-placement";
+import { attachHyprlandWindowPlacement, fitWindowBounds, moveHyprlandWindow, placeHyprlandWindow, readWindowBounds } from "./window-placement";
 beforeEach(() => { vi.useFakeTimers(); vi.stubEnv("HYPRLAND_INSTANCE_SIGNATURE", "test"); mocks.dir = mkdtempSync(path.join(os.tmpdir(), "cyrene-window-place-")); mocks.clients=[]; mocks.execute.mockClear(); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(mocks.dir,{recursive:true,force:true}); });
 function windowStub() {
@@ -54,6 +54,12 @@ describe("Hyprland 普通窗口定位与保存", () => {
   expect(await readWindowBounds(win as never)).toBeUndefined();
   mocks.clients=[client,{...client,address:"0x456"}];
   expect(await readWindowBounds(win as never)).toBeUndefined();
+ });
+ it("普通桌宠回退窗口通过 Hyprland 协议移动", async () => {
+  mocks.clients=[client];const win=windowStub();
+  await expect(moveHyprlandWindow(win as never,{x:40,y:50,width:400,height:500})).resolves.toBe(true);
+  expect(mocks.execute.mock.calls[0][0][1]).toContain('resize({window="address:0x123",x=400,y=500');
+  expect(mocks.execute.mock.calls[1][0][1]).toContain('move({window="address:0x123",x=40,y=50');
  });
  it("最大化或全屏窗口保留显示模式和此前的普通窗口记录", async () => {
   const saved={x:300,y:250,width:500,height:400};

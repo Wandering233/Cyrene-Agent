@@ -8,6 +8,10 @@ import {
   TOAST_WINDOW_WIDTH,
 } from "./types";
 
+const MAX_HOST_RESTARTS = 3;
+const HOST_RESTART_DELAYS_MS = [500, 1500, 3000];
+const HOST_STABLE_RESET_MS = 10_000;
+
 export interface ToastOverlayDisplay {
   workArea: { x: number; y: number; width: number; height: number };
   label?: string;
@@ -51,6 +55,12 @@ export function createToastOverlayController(
   let window: BrowserWindow | null = null;
   let host: PetOverlayHostClient | null = null;
   let hostReady = false;
+  let hostGeneration = 0;
+  let restartAttempts = 0;
+  let restartScheduled = false;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  let stableTimer: ReturnType<typeof setTimeout> | null = null;
+  let hostBlocked = false;
   let visible = false;
   let disposed = false;
   let contentHeight = 1;
@@ -117,19 +127,83 @@ export function createToastOverlayController(
     return created;
   };
 
+  const clearRestartTimer = (): void => {
+    if (restartTimer) clearTimeout(restartTimer);
+    restartTimer = null;
+    restartScheduled = false;
+  };
+
+  const clearStableTimer = (): void => {
+    if (stableTimer) clearTimeout(stableTimer);
+    stableTimer = null;
+  };
+
+  const isUnrecoverable = (error: Error): boolean =>
+    error.message.includes("LAYER_SHELL_UNAVAILABLE")
+    || error.message.includes("PROTOCOL_MISMATCH")
+    || error.message.includes("HOST_VERSION_MISMATCH");
+
+  const scheduleStableReset = (generation: number): void => {
+    clearStableTimer();
+    stableTimer = setTimeout(() => {
+      stableTimer = null;
+      if (!disposed && generation === hostGeneration && hostReady) restartAttempts = 0;
+    }, HOST_STABLE_RESET_MS);
+    stableTimer.unref?.();
+  };
+
+  const scheduleHostRestart = (error: Error): void => {
+    if (disposed || hostBlocked || restartScheduled || !visible) return;
+    if (isUnrecoverable(error) || restartAttempts >= MAX_HOST_RESTARTS) {
+      hostBlocked = true;
+      console.warn("[ToastOverlay] host unavailable; automatic reconnect stopped:", error.message);
+      return;
+    }
+    const delay = HOST_RESTART_DELAYS_MS[
+      Math.min(restartAttempts, HOST_RESTART_DELAYS_MS.length - 1)
+    ];
+    restartAttempts += 1;
+    restartScheduled = true;
+    console.warn(
+      `[ToastOverlay] host failed (attempt ${restartAttempts}/${MAX_HOST_RESTARTS}); retrying in ${delay}ms:`,
+      error.message,
+    );
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      restartScheduled = false;
+      if (visible) startHost();
+    }, delay);
+    restartTimer.unref?.();
+  };
+
+  const handleHostFailure = (client: PetOverlayHostClient, error: Error): void => {
+    if (disposed || host !== client) return;
+    hostReady = false;
+    clearStableTimer();
+    host = null;
+    // A failed client owns a dead socket and child. Drop it immediately so
+    // either the backoff timer or a later visibility change can reconnect.
+    client.stop();
+    scheduleHostRestart(error);
+  };
+
   const startHost = (): void => {
-    if (host || disposed) return;
-    const client = new PetOverlayHostClient(binaryPath, {
-      onEvent: (event) => handleHostEvent(event),
-      onFailure: (error) => {
-        console.warn("[ToastOverlay] host failed:", error.message);
-        hostReady = false;
+    if (host || disposed || hostBlocked || restartScheduled) return;
+    const generation = ++hostGeneration;
+    let client!: PetOverlayHostClient;
+    client = new PetOverlayHostClient(binaryPath, {
+      onEvent: (event) => {
+        if (host === client) handleHostEvent(event);
       },
+      onFailure: (error) => handleHostFailure(client, error),
       onLog: (message) => console.log("[ToastOverlayHost]", message),
     }, ["--layer", "overlay"]);
     host = client;
     void client.start().then(() => {
-      if (disposed || host !== client) return;
+      if (disposed || host !== client) {
+        client.stop();
+        return;
+      }
       hostReady = true;
       const pos = position();
       client.sendControl({
@@ -147,9 +221,9 @@ export function createToastOverlayController(
       client.sendControl({ type: "size", width: TOAST_WINDOW_WIDTH, height: contentHeight });
       if (latest) sendLatest();
       if (visible) client.sendControl({ type: "show" });
+      scheduleStableReset(generation);
     }).catch((error: unknown) => {
-      console.warn("[ToastOverlay] host start failed:", error instanceof Error ? error.message : String(error));
-      hostReady = false;
+      handleHostFailure(client, error instanceof Error ? error : new Error(String(error)));
     });
   };
 
@@ -213,8 +287,13 @@ export function createToastOverlayController(
       try { win.webContents.invalidate(); } catch { /* destroyed */ }
     },
     syncVisibility(hasToasts: boolean): void {
+      const becameVisible = hasToasts && !visible;
       visible = hasToasts;
       ensureWindow();
+      if (becameVisible) {
+        hostBlocked = false;
+        restartAttempts = 0;
+      }
       startHost();
       if (!hasToasts) {
         if (hostReady) host?.sendControl({ type: "hide" });
@@ -240,6 +319,8 @@ export function createToastOverlayController(
     },
     dispose(): void {
       disposed = true;
+      clearRestartTimer();
+      clearStableTimer();
       host?.stop();
       host = null;
       if (window && !window.isDestroyed()) window.destroy();

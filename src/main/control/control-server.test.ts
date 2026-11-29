@@ -77,7 +77,9 @@ describe("control socket", () => {
   });
 
   it("creates a 0600 socket and removes it on close", async () => {
-    const socketPath = makeSocketPath();
+    const root = path.dirname(makeSocketPath());
+    const runtimeDir = path.join(root, "private-runtime");
+    const socketPath = path.join(runtimeDir, "control.sock");
     const server = startControlServer({
       "show-chat": vi.fn(),
       "show-settings": vi.fn(),
@@ -89,12 +91,44 @@ describe("control socket", () => {
         if (fs.existsSync(socketPath) && (fs.statSync(socketPath).mode & 0o777) === 0o600) break;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
+      expect(fs.statSync(runtimeDir).mode & 0o777).toBe(0o700);
       expect(fs.statSync(socketPath).mode & 0o777).toBe(0o600);
     } finally {
       server.close();
     }
     expect(fs.existsSync(socketPath)).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")("rejects a non-private socket directory", () => {
+    const root = path.dirname(makeSocketPath());
+    const runtimeDir = path.join(root, "shared-runtime");
+    fs.mkdirSync(runtimeDir, { mode: 0o755 });
+    const socketPath = path.join(runtimeDir, "control.sock");
+    expect(() => startControlServer({
+      "show-chat": vi.fn(),
+      "show-settings": vi.fn(),
+      "toggle-pet": vi.fn(),
+      quit: vi.fn(),
+    }, socketPath)).toThrow(/control socket directory must be 0700/);
+    expect(fs.existsSync(socketPath)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("rejects a symlinked socket directory", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-control-link-test-"));
+    tempDirs.push(root);
+    const target = path.join(root, "target");
+    fs.mkdirSync(target, { mode: 0o700 });
+    const link = path.join(root, "runtime");
+    fs.symlinkSync(target, link, "dir");
+
+    expect(() => startControlServer({
+      "show-chat": vi.fn(),
+      "show-settings": vi.fn(),
+      "toggle-pet": vi.fn(),
+      quit: vi.fn(),
+    }, path.join(link, "control.sock"))).toThrow(/control socket path is not a directory/);
+  });
+
   it("桌宠菜单明确报告未就绪和加载失败，成功时调用一次入口", async () => {
     const socketPath = makeSocketPath();
     const server = startControlServer({"show-chat": vi.fn(), "show-settings": vi.fn(), "toggle-pet": vi.fn(), quit: vi.fn()}, socketPath);

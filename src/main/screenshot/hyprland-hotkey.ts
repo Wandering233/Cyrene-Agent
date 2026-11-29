@@ -10,6 +10,57 @@ export interface HyprlandHotkeyBinding {
   uninstall(): void;
 }
 
+interface HyprlandBindEntry {
+  key?: string;
+  modmask?: number;
+  submap?: string;
+  description?: string;
+}
+
+type HyprlandRun = (command: string, args: string[]) => string;
+
+const SCREENSHOT_BIND_DESCRIPTION_PREFIX = "Cyrene screenshot hotkey:";
+const MODIFIER_MASKS = { SHIFT: 1, CTRL: 4, ALT: 8, SUPER: 64 } as const;
+const HYPRLAND_KEYSYM_ALIASES: Record<string, string> = {
+  PrintScreen: "Print",
+  Enter: "Return",
+  Backspace: "BackSpace",
+  PageUp: "Page_Up",
+  PageDown: "Page_Down",
+};
+
+function parseHyprlandBind(binding: string): { key: string; modmask: number } {
+  const parts = binding.split(" + ");
+  const key = parts.pop()!;
+  const modmask = parts.reduce(
+    (value, part) => value | (MODIFIER_MASKS[part as keyof typeof MODIFIER_MASKS] ?? 0),
+    0,
+  );
+  return { key, modmask };
+}
+
+function matchingBinds(binding: string, binds: HyprlandBindEntry[]): HyprlandBindEntry[] {
+  const expected = parseHyprlandBind(binding);
+  return binds.filter((item) =>
+    !item.submap
+    && item.key?.toLowerCase() === expected.key.toLowerCase()
+    && item.modmask === expected.modmask,
+  );
+}
+
+function isOwnedBind(item: HyprlandBindEntry): boolean {
+  return item.description?.startsWith(SCREENSHOT_BIND_DESCRIPTION_PREFIX) ?? false;
+}
+
+function readBinds(run: HyprlandRun): HyprlandBindEntry[] {
+  return JSON.parse(run("hyprctl", ["-j", "binds"])) as HyprlandBindEntry[];
+}
+
+function evaluate(run: HyprlandRun, code: string): void {
+  const result = run("hyprctl", ["eval", code]).trim();
+  if (result !== "ok") throw new Error(`hyprctl eval failed: ${result}`);
+}
+
 /** Convert an Electron accelerator to Hyprland's bind syntax. */
 export function toHyprlandBind(accelerator: string): string | null {
   const normalized = normalizeScreenshotShortcut(accelerator);
@@ -17,7 +68,7 @@ export function toHyprlandBind(accelerator: string): string | null {
   const parts = normalized.split("+");
   const key = parts.pop()!;
   return [...parts.map((part) => part === "Control" ? "CTRL" : part === "Super" ? "SUPER" : part.toUpperCase()),
-    key === "PrintScreen" ? "Print" : key].join(" + ");
+    HYPRLAND_KEYSYM_ALIASES[key] ?? key].join(" + ");
 }
 
 /**
@@ -30,7 +81,11 @@ export function toHyprlandBind(accelerator: string): string | null {
  */
 export function installHyprlandScreenshotHotkey(
   accelerator: string,
-  options: { env?: NodeJS.ProcessEnv; run?: (command: string, args: string[]) => void } = {},
+  options: {
+    env?: NodeJS.ProcessEnv;
+    run?: HyprlandRun;
+    userDataPath?: string;
+  } = {},
 ): HyprlandHotkeyBinding | null {
   const env = options.env ?? process.env;
   if (!env.HYPRLAND_INSTANCE_SIGNATURE) return null;
@@ -38,7 +93,7 @@ export function installHyprlandScreenshotHotkey(
   const binding = toHyprlandBind(accelerator);
   if (!binding) return null;
 
-  const scriptPath = path.join(app.getPath("userData"), "screenshot-hotkey.sh");
+  const scriptPath = path.join(options.userDataPath ?? app.getPath("userData"), "screenshot-hotkey.sh");
   const socketPath = resolveControlSocketPath(env);
   const script = `#!/bin/sh
 python3 - "$1" <<'PY'
@@ -52,18 +107,34 @@ PY
 `;
   try {
     writeFileSync(scriptPath, script, { mode: 0o700 });
-    const run = options.run ?? ((command, args) => {
-      execFileSync(command, args, { stdio: "ignore", timeout: 3000 });
-    });
+    const run = options.run ?? ((command, args) => execFileSync(command, args, {
+      encoding: "utf8",
+      timeout: 3000,
+    }));
+    const existingBinds = readBinds(run);
+    const existing = matchingBinds(binding, existingBinds);
+    if (existing.some((item) => !isOwnedBind(item))) return null;
+
+    // A dynamic Hyprland bind survives an abnormal application exit. Remove
+    // only bindings carrying our marker before recreating the current one.
+    for (const item of existingBinds.filter(isOwnedBind)) {
+      const ownedBinding = item.description!.slice(SCREENSHOT_BIND_DESCRIPTION_PREFIX.length);
+      evaluate(run, `hl.unbind(${JSON.stringify(ownedBinding)})`);
+    }
+
     const shellQuote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
     const command = `${shellQuote(scriptPath)} ${shellQuote(socketPath)}`;
-    const luaCommand = `hl.bind(${JSON.stringify(binding)}, hl.dsp.exec_cmd(${JSON.stringify(command)}))`;
-    run("hyprctl", ["eval", luaCommand]);
+    const description = `${SCREENSHOT_BIND_DESCRIPTION_PREFIX}${binding}`;
+    const luaCommand = `hl.bind(${JSON.stringify(binding)}, hl.dsp.exec_cmd(${JSON.stringify(command)}), {description = ${JSON.stringify(description)}})`;
+    evaluate(run, luaCommand);
+    if (!matchingBinds(binding, readBinds(run)).some(isOwnedBind)) {
+      throw new Error("Hyprland did not expose the screenshot bind after registration");
+    }
     return {
       bind: binding,
       uninstall() {
         try {
-          run("hyprctl", ["eval", `hl.unbind("${binding.replace(/"/g, '\\"')}")`]);
+          evaluate(run, `hl.unbind(${JSON.stringify(binding)})`);
         } catch { /* hyprctl may be gone on logout */ }
       },
     };
@@ -80,10 +151,12 @@ export function hasHyprlandShortcutConflict(
 ): boolean {
   const binding = toHyprlandBind(accelerator);
   if (!binding) return true;
-  const parts = binding.split(" + ");
-  const key = parts.pop()!.toLowerCase();
-  const mask = parts.reduce((value, part) => value | ({ SHIFT: 1, CTRL: 4, ALT: 8, SUPER: 64 }[part] ?? 0), 0);
-  const binds: Array<{ key?: string; modmask?: number }> = JSON.parse(run("hyprctl", ["-j", "binds"]));
-  const matches = binds.filter((item) => item.key?.toLowerCase() === key && item.modmask === mask);
-  return matches.length > (binding === ownBinding ? 1 : 0);
+  const matches = matchingBinds(binding, readBinds(run));
+  const foreign = matches.filter((item) => !isOwnedBind(item));
+  if (ownBinding === binding && foreign.length === matches.length) {
+    // Preserve compatibility with bindings registered by releases that did
+    // not attach an ownership description. Match only the current one.
+    return matches.length > 1;
+  }
+  return foreign.length > 0;
 }

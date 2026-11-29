@@ -1,18 +1,40 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rememberOutputPosition } from "../pet-overlay/output-position";
-const mocks = vi.hoisted(() => ({ displays: [] as any[], overlay: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  displays: [] as any[],
+  overlay: vi.fn(),
+  attachPlacement: vi.fn(),
+  windows: [] as any[],
+}));
 vi.mock("electron", () => ({
-  app: {}, BrowserWindow: class {}, screen: {
+  app: { getAppPath: () => "/app" },
+  BrowserWindow: class {
+    constructor(readonly options: unknown) { mocks.windows.push(this); }
+    loadFile = vi.fn();
+    loadURL = vi.fn();
+    setIgnoreMouseEvents = vi.fn();
+    on = vi.fn();
+    once = vi.fn();
+    show = vi.fn();
+    isDestroyed = () => false;
+  },
+  screen: {
     getAllDisplays: () => mocks.displays, getPrimaryDisplay: () => mocks.displays[0],
     getDisplayMatching: ({ x }: { x: number }) => mocks.displays.find((d) => x >= d.bounds.x && x < d.bounds.x + d.bounds.width) ?? mocks.displays[0],
   },
 }));
 vi.mock("../pet-overlay", () => ({ createPetOverlayWindow: mocks.overlay, shouldUsePetOverlay: () => true }));
+vi.mock("../linux/window-placement", () => ({ attachHyprlandWindowPlacement: mocks.attachPlacement }));
 import { createPetWindow } from "./create-pet-window";
 function display(label: string, x: number, width = 1920) {
   return { label, bounds: { x, y: 0, width, height: 1080 }, workArea: { x, y: 0, width, height: 1080 }, scaleFactor: 1 };
 }
-beforeEach(() => { mocks.overlay.mockReset().mockReturnValue({ window: {} }); vi.stubEnv("CYRENE_OVERLAY_SCALE", "1"); });
+beforeEach(() => {
+  mocks.overlay.mockReset().mockReturnValue({ window: {} });
+  mocks.attachPlacement.mockReset();
+  mocks.windows.length = 0;
+  vi.stubEnv("CYRENE_OVERLAY_SCALE", "1");
+});
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -37,5 +59,20 @@ describe("按输出恢复桌宠位置", () => {
     createPetWindow({ loadGeneralSettings: () => ({ petWindowOutput: "SECONDARY", petWindowPositions: positions,
       petWindowX: 2500, petWindowY: 100 }), getCurrentAppIconPath: () => "icon", isDev: false });
     expect(mocks.overlay).toHaveBeenLastCalledWith(expect.objectContaining({ output: "PRIMARY", x: 760, y: 290 }));
+  });
+
+  it("attaches Hyprland placement to the ordinary Wayland fallback window", () => {
+    mocks.displays = [display("(PRIMARY)", 0)];
+    createPetWindow({
+      loadGeneralSettings: () => ({ petWindowX: 120, petWindowY: 240 }),
+      getCurrentAppIconPath: () => "icon",
+      isDev: false,
+    }, { forceNormal: true });
+    expect(mocks.attachPlacement).toHaveBeenCalledWith(
+      mocks.windows[0],
+      "pet",
+      { x: 120, y: 240, width: 400, height: 500 },
+      false,
+    );
   });
 });
