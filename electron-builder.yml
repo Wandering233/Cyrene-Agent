@@ -32,6 +32,9 @@ files:
   - "!dist/renderer-old-*{,/**/*}"
   - "!dist/sim{,/**/*}"
   - "!dist/virtualization-*-build.log"
+  # 构建输出、回退目录和原生 Rust 中间产物不参与运行时。
+  - "!release*{,/**/*}"
+  - "!native/**/*"
   # 源码映射只供调试定位源码，正式运行不读取。
   - "!**/*.map"
   - package.json
