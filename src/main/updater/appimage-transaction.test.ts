@@ -34,7 +34,7 @@ async function waitForOldLaunch(target: string) {
   await wait(async () => (await readFile(log, "utf8")).split("\n").includes("old-started"));
 }
 function newImage(mode: "healthy" | "exit" | "hang", badVersion = false) {
-  return `#!/usr/bin/python3\nimport os,json,sys,time\nfrom pathlib import Path\ns=Path(os.environ['CYRENE_UPDATE_STATE'])\nst=json.loads(s.read_text())\nPath(${JSON.stringify(path.join(directory,"new.pid"))}).write_text(str(os.getpid()))\nPath(${JSON.stringify(path.join(directory,"new.args"))}).write_text(json.dumps(sys.argv[1:]))\n`
+  return `#!/usr/bin/python3\nimport os,json,sys,time\nfrom pathlib import Path\ns=Path(os.environ['CYRENE_UPDATE_STATE'])\nst=json.loads(s.read_text())\nPath(${JSON.stringify(path.join(directory,"new.pid"))}).write_text(str(os.getpid()))\nPath(${JSON.stringify(path.join(directory,"new.args"))}).write_text(json.dumps(sys.argv[1:]))\nPath(${JSON.stringify(path.join(directory,"new.appimagelauncher"))}).write_text(os.environ.get('APPIMAGELAUNCHER_DISABLE',''))\n`
     + (mode === "healthy" ? `p=s.parent/('health-'+st['token']+'.json')\nt=p.with_suffix('.tmp')\nt.write_text(json.dumps({'token':st['token'],'version':${badVersion ? "'9.9.9'" : "st['newVersion']"},'hostVersion':st['hostVersion']}))\nt.replace(p)\n` : "")
     + (mode === "exit" ? "raise SystemExit(7)\n" : "time.sleep(60)\n");
 }
@@ -76,6 +76,7 @@ describe.skipIf(process.platform !== "linux")("AppImage 文件与进程事务", 
     await install(c);
     await waitForWorkerExit(c.target);
     expect(JSON.parse(await readFile(path.join(directory, "new.args"), "utf8"))).toEqual(restartArgs);
+    expect(await readFile(path.join(directory, "new.appimagelauncher"), "utf8")).toBe("1");
   }, 15000);
 
   it("健康确认后固定路径保留新版本，并保留上一版和结果记录", async () => {

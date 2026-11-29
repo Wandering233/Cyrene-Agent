@@ -113,6 +113,9 @@ def launch(target, directory, state, updated):
     if updated:
         env["CYRENE_UPDATE_TOKEN"] = state["token"]
         env["CYRENE_UPDATE_STATE"] = str(directory / "state.json")
+    # Keep the transaction target at its fixed path. AppImageLauncher otherwise
+    # moves an unregistered candidate during integration and defeats health checks.
+    env["APPIMAGELAUNCHER_DISABLE"] = "1"
     fd = os.open(directory / "last-launch.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "ab") as output:
         return subprocess.Popen([str(target), *state.get("restartArgs", [])], env=env,
