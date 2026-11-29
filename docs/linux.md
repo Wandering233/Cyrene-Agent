@@ -6,7 +6,7 @@
 
 使用 Electron 离屏渲染与 Rust 原生 Wayland 宿主。实机验证范围限于 **Arch Linux / Hyprland 0.57.2 / Electron 44.7.2 / x64**；其他桌面及 X11 不验。早期的 XWayland 备选方案已放弃，历史草图不再作为施工要求。
 
-86 项中 **72 项完成、6 项部分完成、3 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
+86 项中 **72 项完成、7 项部分完成、2 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
 
 本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。当前 Caelestia 的进程名是 `qs`（`qs -c caelestia -n -d`），不是 `quickshell`；生命周期探针现同时识别 `qs/quickshell` 和对应 core 名，使用 live Caelestia 的 5 次 hide/show 回归通过，未新增 core。当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1；PATH 缺少 socat。
 
@@ -15,7 +15,7 @@
 需要 Node.js 24（本机 24.14.0）、pnpm 10.33.0、Rust stable 与 Wayland 会话。Arch Linux 系统依赖：
 
 ```bash
-sudo pacman -S --needed git bash mpv ffmpeg libsecret grim slurp wl-clipboard bubblewrap socat ripgrep python pkgconf libxkbcommon
+sudo pacman -S --needed git bash gcc mpv ffmpeg libsecret grim slurp wl-clipboard bubblewrap socat ripgrep python pkgconf libxkbcommon
 pnpm install --frozen-lockfile
 pnpm run build:overlay-host
 pnpm run build
@@ -28,7 +28,7 @@ Ubuntu 24.04 的 Linux CI 和发布工作流需要 `pkg-config` 和 `libxkbcommo
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y pkg-config libxkbcommon-dev
+sudo apt-get install -y g++ pkg-config libxkbcommon-dev
 cargo test --manifest-path native/cyrene-overlay-host/Cargo.toml
 pnpm run build:overlay-host
 (cd resources/bin/linux && sha256sum -c SHA256SUMS)
@@ -42,7 +42,7 @@ pnpm run package:linux        # AppImage + tar.gz，本地构建，不发布
 pnpm run verify:linux-artifacts
 ```
 
-产物在 `release/`。打包时将 `resources/bin/linux/` 下的宿主和 `SHA256SUMS` 放入包内 `resources/bin/`。校验检查版本、AppImage 路径、大小和 SHA-512，以及宿主摘要和更新源。Linux 更新源指向 `Wandering233/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新。正式发布和两版 AppImage 的完整升级仍待验收。
+产物在 `release/`。打包时将 `resources/bin/linux/` 下的两个宿主、`cyrene-fd-bridge.node` 和 `SHA256SUMS` 放入包内 `resources/bin/`。校验检查版本、AppImage 路径、大小和 SHA-512，以及宿主摘要和更新源。Linux 更新源指向 `Wandering233/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新。正式发布和两版 AppImage 的完整升级仍待验收。
 
 Hyprland 不在 Electron 默认识别的 Linux 桌面列表中，`safeStorage` 会退回 `basic_text`。应用在 `app.ready` 前显式选择 `gnome-libsecret`，用户传入 `--password-store` 时保留其选择。2026-11-29 在主机隔离用户目录中实测：频道密钥以 `enc:` 写入 `channels-settings.json`，应用重启后解密为原值；sticker 文件选择器打开了 `xdg-desktop-portal-gtk` 的 “Open File” 窗口。
 
@@ -80,9 +80,10 @@ Linux 后台提醒在没有应用窗口聚焦且自定义 toast 尚未显示时�
 
 ```text
 Electron offscreen BrowserWindow
-  → JSON 帧头 + premultiplied BGRA bitmap
-  → Unix socket
-  → Rust wl_shm ARGB8888 / Wayland surface
+  ├─ bitmap/input renderer: JSON 帧头 + premultiplied BGRA
+  │  → Unix socket → Rust wl_shm ARGB8888
+  └─ DMA-BUF opt-in paired renderer: ordered controls + JSON frame + SCM_RIGHTS plane fd
+     → SOCK_SEQPACKET → zwp_linux_dmabuf_v1
 
 宿主 pointer / drag / position / frame_ack
   → 主进程输入转发、坐标转换和位置持久化
@@ -98,18 +99,23 @@ CYRENE_OVERLAY_BACKEND=fullscreen pnpm start
 CYRENE_FULLSCREEN_LEGACY_FULL_BUFFER=1 pnpm start
 CYRENE_OVERLAY_HOST_BIN=/path/to/cyrene-overlay-host pnpm start
 CYRENE_OVERLAY_SCALE=2 pnpm start
+CYRENE_PET_DMABUF=1 pnpm start
 ```
 
-宿主版本为 **0.1.5**、协议为 1；两侧现在都要求 `ready.version/protocol` 完整匹配，`init.protocol` 和帧 `seq` 也是必填字段。两个宿主在首个不匹配或缺失字段错误后停止处理后续消息并关闭，不再因排队中的重复握手写出第二个错误。帧由一行 JSON 头加 `stride × height` 字节组成，物理尺寸由逻辑尺寸和整数 buffer scale 决定。主进程使用全局坐标，wire `init/move` 使用输出内坐标，`position` 回传输出名称/原点/scale。拖拽累计全局位移，松手后选输出并重建 surface。
+宿主版本为 **0.2.0**、协议为 2；两侧要求 `ready.version/protocol` 完整匹配，`init.protocol` 和帧 `seq` 也是必填字段。两个宿主在首个不匹配或缺失字段错误后停止处理后续消息并关闭，不再因排队中的重复握手写出第二个错误。bitmap 帧由一行 JSON 头加 `stride × height` 字节组成，物理尺寸由逻辑尺寸和整数 buffer scale 决定。主进程使用全局坐标，wire `init/move` 使用输出内坐标，`position` 回传输出名称/原点/scale。拖拽累计全局位移，松手后选输出并重建 surface。
 
 ```json
-{"type":"init","protocol":1,"width":400,"height":500,"x":100,"y":100,"scale":2,"output":"HDMI-A-1"}
+{"type":"init","protocol":2,"width":400,"height":500,"x":100,"y":100,"scale":2,"output":"HDMI-A-1","dmabuf":true}
 {"type":"layer","layer":"bottom"}
 {"type":"move","x":200,"y":200}
 {"type":"frame","seq":1,"width":800,"height":1000,"stride":3200}
 ```
 
 还有 `size/show/hide/interactive/cursor/quit` 控制，两个宿主共用有界流解析器，拒绝帧先于初始化、重复/倒序 seq、截断和超长输入。精确格式见 [Rust 协议](../native/cyrene-overlay-host/src/protocol.rs)与 [TS 协议](../src/main/pet-overlay/protocol.ts)。
+
+`CYRENE_PET_DMABUF=1` 只对 layer 后端生效，并要求打包的 `cyrene-fd-bridge.node` 存在。DMA-BUF 模式下，`init/size/show/hide/move` 等表面控制与帧共用一条有序 `SOCK_SEQPACKET` 通道；控制消息不带 fd，DMA-BUF 帧携带一行 JSON 头和恰好一个 `SCM_RIGHTS` fd。这样 `show` 不会晚于随后发送的帧，且 configure 前到达的最新帧会先排队。fd 通道与普通帧流复用同一 `ControlState`，在分配前校验 init 顺序、尺寸、scale 和 128 MiB 上限。宿主只接受单 plane、BGRA、`DRM_FORMAT_ARGB8888 + linear modifier`；输出切换时先清空旧 feedback 并宣告 `dmabuf=false`，为新 `wl_surface` 收到当前 proxy 的反馈后再恢复能力。主进程最多保留 4 个 in-flight texture，只有收到宿主在 `wl_buffer.release` 后返回的 `frame_ack` 才调用 Chromium `texture.release()`。隐藏、未 configure、尺寸变化、surface 替换和 stale 拒绝属于可重试状态；modifier/plane 不合法、mmap/params/import 失败或连续 8 次通道背压属于终止性错误。切到 bitmap 前会向普通通道重放最新 init/layer/cursor/interactive/visibility 快照，避免普通流未初始化或尺寸状态落后。当前实现从 DMA-BUF 内核对象导出 acquire fence；NVIDIA、Vulkan、其他 compositor 和显式 syncobj 矩阵仍未验。
+
+真实回归命令：`pnpm run verify:fd-bridge` 验证 fd 跨 Node/Electron 进程边界；`pnpm run verify:linux-dmabuf-overlay` 启动真实 OSR 桌宠、抓取 Wayland 可见像素，并验证 2x 尺寸、compositor import、release ack、hide/show 和清理。2026-11-29 当前 Hyprland/AMD/Mesa 环境通过，本轮重显为 288–363ms；测试会轮询可见像素，并断言恢复时间低于 3 秒。
 
 输出断开时保存局部位置并迁到可用屏幕；同名重连可恢复，期间手动移动取消待恢复。Electron offscreen 缩小不可靠，返回低倍率屏保留本 renderer 生命周期达到的最高倍率超采样；逻辑大小和输入契约不变，完全降倍率需重建 renderer。fullscreen 固定 1x：父 surface 只挂一张透明全屏 buffer，动画帧写入两张宠物尺寸局部 buffer；`CYRENE_FULLSCREEN_LEGACY_FULL_BUFFER=1` 可回退旧的全屏帧路径，缺少 `wl_subcompositor` 时也会自动回退。layer 不接收键盘/IME；桌宠菜单使用独立普通窗口。触控按主触点映射鼠标，其他触点不抢占，取消会释放按键；真实触屏与触控笔未验。
 
@@ -402,7 +408,7 @@ hyprctl -j layers
 | OVL-11 | ✅ | 宿主崩溃自动重启/watchdog | 3 次退避重启（500/1500/3000ms）；实测 kill -9 后新宿主启动、layer/位置恢复；不可恢复错误直接回退 | 长时间 watchdog 仍可加强 | P1 |
 | OVL-12 | ✅ | 协议版本握手 | 真实宿主 e2e：`verify:overlay-protocol` 触发 `PROTOCOL_MISMATCH`；客户端握手/错误测试通过 | 已验（无能力协商） | P1 |
 | OVL-13 | ✅ | socket/多实例/stale 清理 | 唯一 socket（pid+时间+随机）、启动前清理 stale、0600、stop 删除；fake host 集成测试覆盖 | 已验 | P1 |
-| OVL-14 | ❌ | shared texture/DMA-BUF 零拷贝 | 研究完成：Electron 44.7.2 在 AMD/Mesa 交付单 plane BGRA 内容，Hyprland 导入成功；public handle 无 fence。详见 [OVL-14 研究](design/2026-11-29-ovl14-linux-dmabuf-research.md) | 实现 fd 传递、release ack、透明输入区域与 GPU/驱动回退 | P2 |
+| OVL-14 | 🟡 | shared texture/DMA-BUF 零拷贝 | feature-gated 原型：fd 跨进程、linear BGRA 导入、release ack、活动 renderer 输入/IPC、CPU 回退和真实 hide/show 已通；当前 Hyprland/AMD/Mesa E2E 重显约 0.3–0.4 秒。详见 [OVL-14 研究](design/2026-11-29-ovl14-linux-dmabuf-research.md) | 60s 压力、持续动画、fd/RSS、透明点击和 NVIDIA/Vulkan/arm64 矩阵未验；生产默认关闭 | P2 |
 | OVL-15 | ✅ | 4K/120Hz/大尺寸性能 | 4K@120Hz 输出、600×750 layer：10s 发送 551 帧（60fps cap）、0 次发送丢弃、host ack 约 1ms | 已验（渲染 60fps cap） | P1 |
 | OVL-16 | ✅ | 丢帧/背压/延迟指标 | host ack + controller 的发送统计；历史 557 帧、0 次发送丢弃、ack 约 1ms；非显示呈现延迟 | 已验 | P2 |
 | OVL-17 | ✅ | 滚轮/axis 输入 | 宿主转发 axis 增量；实测 uinput wheel → `mouseWheel` → 渲染页 `wheel`（±15） | 已验 | P1 |
@@ -527,7 +533,7 @@ Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运�
 |---|---|---|
 | OVL-07/08/10 | 在主机健康桌面状态下复测热插拔、跨屏和遮挡 | 单次输出生命周期无 QS 新 crash；左右/上下布局、1x/2x、反复硬件重连与当前包 |
 | OVL-20 | 指针主题回退已验；继续真实触控/笔与拖动手势 | 真实触屏取消/多点、tablet-v2、触控笔；菜单无需 IME 输入 |
-| OVL-14 | Linux handle/fence 已核对；两帧实测确认旧 buffer 在替换时 release。先做 feature-gated fd 通道与有界多 buffer 流水线原型，保持 CPU 回退 | GPU/驱动矩阵、帧同步、透明输入区域和 CPU 回退 |
+| OVL-14 | 原型已覆盖有序控制/帧通道、configure 前排队、全局帧高水位、输出 feedback 刷新、release ack 和终止性失败回退；继续以默认关闭方式保留 CPU 路径 | 60s 压力、fd/RSS、透明点击真实性、NVIDIA/Vulkan/arm64 和显式同步 |
 | FOCUS-01 | 项目侧继续依赖 Electron/Chromium 的 `app.setActivationToken` 与 tray/notification 调用链；主机升级到真正发送 token 的 QS 版本 | 通知/托盘用户动作后获得焦点；后台触发不抢焦点 |
 | UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
 | UPD-02 | 先确定新版本号和 tag；获得发布授权后再推送 tag，或从 tag 手动勾选发布 | 在 fork 核对 Release 中的 AppImage、tar.gz、更新元数据及实际下载升级 |
@@ -546,6 +552,8 @@ pnpm run build
 pnpm run build:overlay-host
 pnpm run verify:linux-artifacts
 pnpm run verify:overlay-protocol
+pnpm run verify:fd-bridge
+pnpm run verify:linux-dmabuf-overlay
 pnpm run verify:linux-overlay-lifecycle
 pnpm run verify:linux-fullscreen-overlay
 pnpm run verify:linux-srt-network

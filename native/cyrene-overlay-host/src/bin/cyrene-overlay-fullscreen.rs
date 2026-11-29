@@ -11,6 +11,7 @@
 #[path = "../alpha.rs"]
 mod alpha;
 #[path = "../protocol.rs"]
+#[allow(dead_code)]
 mod protocol;
 #[path = "../stream.rs"]
 mod stream;
@@ -74,7 +75,7 @@ use wayland_client::{
 };
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
 
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const ALPHA_THRESHOLD: u8 = 10;
 const REGION_CELL: u32 = 4;
 const FULL_BUFFER_COUNT: usize = 2;
@@ -566,6 +567,7 @@ impl State {
             height: self.pet_h,
             output: name,
             scale: self.scale,
+            dmabuf: false,
         });
         self.position();
     }

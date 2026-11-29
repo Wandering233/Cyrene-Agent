@@ -454,6 +454,11 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     sendToPetWindow(channel: string, payload?: unknown): void {
       const win = getUsablePetWindow();
       if (!win) return;
+      const overlay = getPetOverlay(win);
+      if (overlay) {
+        overlay.send(channel, payload);
+        return;
+      }
       if (payload === undefined) win.webContents.send(channel);
       else win.webContents.send(channel, payload);
     },

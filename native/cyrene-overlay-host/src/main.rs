@@ -1,14 +1,17 @@
 mod alpha;
+mod cursor;
+mod dmabuf_channel;
+mod output_layout;
 mod protocol;
 mod stream;
-mod output_layout;
 mod surface_lifecycle;
-mod cursor;
 mod touch_input;
 
 use std::{
+    collections::HashMap,
     env,
     io::{BufReader, Write},
+    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
     os::unix::net::UnixStream,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -22,11 +25,15 @@ use calloop::{
     EventLoop, LoopSignal,
     channel::{Event as ChannelEvent, Sender, channel},
 };
-use protocol::{Control, DragPhase, FrameHeader, HostEvent, PointerEventName};
+use memmap2::MmapOptions;
+use protocol::{
+    Control, DmabufFrameHeader, DragPhase, FrameHeader, FrameMode, HostEvent, PointerEventName,
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_relative_pointer, delegate_seat, delegate_shm, delegate_touch,
+    delegate_compositor, delegate_dmabuf, delegate_layer, delegate_output, delegate_pointer,
+    delegate_registry, delegate_relative_pointer, delegate_seat, delegate_shm, delegate_touch,
+    dmabuf::{DmabufFeedback, DmabufHandler, DmabufState},
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -55,17 +62,85 @@ use wayland_client::protocol::wl_shm::Format;
 use wayland_client::protocol::wl_touch::WlTouch;
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
+    backend::ObjectId,
     globals::registry_queue_init,
-    protocol::{wl_output, wl_pointer, wl_region, wl_seat, wl_surface},
+    protocol::{wl_buffer, wl_output, wl_pointer, wl_region, wl_seat, wl_surface},
+};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
 };
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
 
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const DEFAULT_WIDTH: u32 = 400;
 const DEFAULT_HEIGHT: u32 = 500;
 const BUFFER_COUNT: usize = 3;
 const INPUT_ALPHA_THRESHOLD: u8 = 10;
 const INPUT_REGION_CELL: u32 = 4;
+const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241;
+const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+const DMA_BUF_SYNC_READ: u32 = 1;
+const DMA_BUF_IOCTL_EXPORT_SYNC_FILE: libc::c_ulong = 0xc0086202;
+const DMABUF_ACQUIRE_TIMEOUT_MS: i32 = 2000;
+
+#[repr(C)]
+struct DmaBufExportSyncFile {
+    flags: u32,
+    fd: i32,
+}
+
+fn wait_for_dmabuf_acquire(fd: &OwnedFd) -> Result<(), &'static str> {
+    let mut export = DmaBufExportSyncFile {
+        flags: DMA_BUF_SYNC_READ,
+        fd: -1,
+    };
+    let result = unsafe {
+        libc::ioctl(
+            fd.as_raw_fd(),
+            DMA_BUF_IOCTL_EXPORT_SYNC_FILE,
+            &mut export,
+        )
+    };
+    if result != 0 || export.fd < 0 {
+        debug!(
+            "DMA-BUF acquire fence export is unavailable: {}",
+            std::io::Error::last_os_error()
+        );
+        return Err("acquire_sync_unavailable");
+    }
+    let sync_file = unsafe { OwnedFd::from_raw_fd(export.fd) };
+    unsafe {
+        libc::fcntl(sync_file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    let mut pollfd = libc::pollfd {
+        fd: sync_file.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut remaining = DMABUF_ACQUIRE_TIMEOUT_MS;
+    while remaining > 0 {
+        let started = std::time::Instant::now();
+        let result = unsafe { libc::poll(&mut pollfd, 1, remaining) };
+        if result > 0 {
+            if pollfd.revents & libc::POLLIN != 0 {
+                return Ok(());
+            }
+            debug!("DMA-BUF acquire fence failed with poll events {}", pollfd.revents);
+            return Err("acquire_sync_unavailable");
+        }
+        if result == 0 {
+            break;
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            remaining -= started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+            continue;
+        }
+        debug!("DMA-BUF acquire fence poll failed: {error}");
+        return Err("acquire_sync_unavailable");
+    }
+    Err("acquire_sync_timeout")
+}
 
 #[derive(Clone)]
 struct EventWriter {
@@ -95,9 +170,13 @@ impl EventWriter {
 
 enum Inbound {
     Control(Control),
+    OrderedControl(Control),
     Frame(FrameHeader, Vec<u8>),
+    Dmabuf(DmabufFrameHeader, OwnedFd),
     Closed,
     ReadError(String),
+    DmabufChannelClosed,
+    DmabufChannelError(String),
 }
 
 fn main() -> Result<()> {
@@ -113,7 +192,7 @@ fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    let (socket_path, initial_layer) = parse_args()?;
+    let (socket_path, initial_layer, dmabuf_fd) = parse_args()?;
     info!("connecting to Electron socket {}", socket_path.display());
     let stream = connect_with_retry(&socket_path)?;
     let writer = EventWriter::new(stream.try_clone().context("clone socket")?);
@@ -122,6 +201,7 @@ fn main() -> Result<()> {
         stream.try_clone().context("clone reader socket")?,
         writer.clone(),
         initial_layer,
+        dmabuf_fd,
     ) {
         writer.send(&HostEvent::Error {
             code: "HOST_FAILED".into(),
@@ -132,9 +212,10 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn parse_args() -> Result<(PathBuf, Layer)> {
+fn parse_args() -> Result<(PathBuf, Layer, Option<RawFd>)> {
     let mut socket = None;
     let mut layer = Layer::Top;
+    let mut dmabuf_fd = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -152,9 +233,19 @@ fn parse_args() -> Result<(PathBuf, Layer)> {
                     Some(other) => bail!("unknown layer: {other}"),
                 };
             }
+            "--dmabuf-fd" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| anyhow!("--dmabuf-fd requires a descriptor"))?;
+                let fd: RawFd = raw.parse().context("invalid --dmabuf-fd value")?;
+                if fd < 0 {
+                    bail!("--dmabuf-fd must be non-negative");
+                }
+                dmabuf_fd = Some(fd);
+            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: cyrene-overlay-host --socket <unix-socket-path> [--layer top|overlay|bottom]"
+                    "Usage: cyrene-overlay-host --socket <unix-socket-path> [--layer top|overlay|bottom] [--dmabuf-fd N]"
                 );
                 std::process::exit(0);
             }
@@ -162,7 +253,7 @@ fn parse_args() -> Result<(PathBuf, Layer)> {
         }
     }
     socket
-        .map(|path| (path, layer))
+        .map(|path| (path, layer, dmabuf_fd))
         .ok_or_else(|| anyhow!("missing --socket <unix-socket-path>"))
 }
 
@@ -194,17 +285,31 @@ fn spawn_reader(socket: UnixStream, sender: Sender<Inbound>) {
             let inbound = match decoder.next(&mut reader) {
                 Ok(Some(stream::Message::Control(control))) => Inbound::Control(control),
                 Ok(Some(stream::Message::Frame(header, pixels))) => Inbound::Frame(header, pixels),
-                Ok(None) => { let _ = sender.send(Inbound::Closed); return; },
-                Err(error) => { let _ = sender.send(Inbound::ReadError(error)); return; },
+                Ok(None) => {
+                    let _ = sender.send(Inbound::Closed);
+                    return;
+                }
+                Err(error) => {
+                    let _ = sender.send(Inbound::ReadError(error));
+                    return;
+                }
             };
-            if sender.send(inbound).is_err() { return; }
+            if sender.send(inbound).is_err() {
+                return;
+            }
         }
     });
 }
 
-fn run(reader_stream: UnixStream, writer: EventWriter, initial_layer: Layer) -> Result<()> {
+fn run(
+    reader_stream: UnixStream,
+    writer: EventWriter,
+    initial_layer: Layer,
+    dmabuf_fd: Option<RawFd>,
+) -> Result<()> {
     let conn = Connection::connect_to_env().context("connect to Wayland display")?;
-    let (globals, event_queue) = registry_queue_init(&conn).context("enumerate Wayland globals")?;
+    let (globals, mut event_queue) =
+        registry_queue_init(&conn).context("enumerate Wayland globals")?;
     let qh = event_queue.handle();
 
     let compositor = CompositorState::bind(&globals, &qh)
@@ -223,8 +328,10 @@ fn run(reader_stream: UnixStream, writer: EventWriter, initial_layer: Layer) -> 
         }
     };
     let shm = Shm::bind(&globals, &qh).map_err(|err| anyhow!("wl_shm is unavailable: {err}"))?;
+    let dmabuf_state = DmabufState::new(&globals, &qh);
 
     let surface = compositor.create_surface(&qh);
+    let dmabuf_surface = surface.clone();
     let layer =
         layer_shell.create_layer_surface(&qh, surface, initial_layer, Some("cyrene-overlay"), None);
     layer.set_anchor(Anchor::TOP | Anchor::LEFT);
@@ -240,8 +347,13 @@ fn run(reader_stream: UnixStream, writer: EventWriter, initial_layer: Layer) -> 
 
     let mut event_loop = EventLoop::<Overlay>::try_new().context("create event loop")?;
     let signal = event_loop.get_signal();
-    let (sender, channel) = channel::<Inbound>();
+    let (sender, socket_channel) = channel::<Inbound>();
     spawn_reader(reader_stream, sender);
+    let dmabuf_events = dmabuf_fd.map(|fd| {
+        let (sender, channel) = channel::<dmabuf_channel::Incoming>();
+        dmabuf_channel::spawn_reader(fd, sender);
+        channel
+    });
 
     let mut state = Overlay {
         connection: conn.clone(),
@@ -250,6 +362,18 @@ fn run(reader_stream: UnixStream, writer: EventWriter, initial_layer: Layer) -> 
         output_state: OutputState::new(&globals, &qh),
         relative_pointer_state: RelativePointerState::bind(&globals, &qh),
         shm,
+        dmabuf_state,
+        dmabuf_feedback: None,
+        dmabuf_feedback_proxy: None,
+        dmabuf_requested: dmabuf_fd.is_some(),
+        dmabuf_available: false,
+        dmabuf_mode: false,
+        dmabuf_rects: Vec::new(),
+        pending_dmabuf: HashMap::new(),
+        waiting_dmabuf: None,
+        dmabuf_buffers: HashMap::new(),
+        ordered_channel_retired: false,
+        dmabuf_surface,
         qh,
         compositor,
         layer_shell,
@@ -287,8 +411,24 @@ fn run(reader_stream: UnixStream, writer: EventWriter, initial_layer: Layer) -> 
         initialized: false,
         surface_lifecycle: surface_lifecycle::SurfaceLifecycle::default(),
         last_frame_seq: None,
+        latest_frame_seq: None,
         acked_seq: None,
     };
+
+    if dmabuf_fd.is_some() {
+        match state
+            .dmabuf_state
+            .get_surface_feedback(&state.dmabuf_surface, &state.qh)
+        {
+            Ok(proxy) => {
+                state.dmabuf_feedback_proxy = Some(proxy);
+                if let Err(err) = event_queue.roundtrip(&mut state) {
+                    warn!("failed to receive DMA-BUF feedback: {err}");
+                }
+            }
+            Err(err) => warn!("DMA-BUF feedback is unavailable: {err}"),
+        }
+    }
 
     {
         let handle = event_loop.handle();
@@ -299,12 +439,34 @@ fn run(reader_stream: UnixStream, writer: EventWriter, initial_layer: Layer) -> 
         .insert(handle.clone())
         .map_err(|err| anyhow!("insert Wayland source: {err}"))?;
         handle
-            .insert_source(channel, |event, _, state| {
+            .insert_source(socket_channel, |event, _, state| {
                 if let ChannelEvent::Msg(inbound) = event {
                     state.handle_inbound(inbound);
                 }
             })
             .map_err(|err| anyhow!("insert socket channel: {err}"))?;
+        if let Some(channel) = dmabuf_events {
+            handle
+                .insert_source(channel, |event, _, state| {
+                    if let ChannelEvent::Msg(incoming) = event {
+                        match incoming {
+                            dmabuf_channel::Incoming::Control(control) => {
+                                state.handle_inbound(Inbound::OrderedControl(control));
+                            }
+                            dmabuf_channel::Incoming::Frame(header, fd) => {
+                                state.handle_inbound(Inbound::Dmabuf(header, fd));
+                            }
+                            dmabuf_channel::Incoming::Closed => {
+                                state.handle_inbound(Inbound::DmabufChannelClosed);
+                            }
+                            dmabuf_channel::Incoming::Error(message) => {
+                                state.handle_inbound(Inbound::DmabufChannelError(message));
+                            }
+                        }
+                    }
+                })
+                .map_err(|err| anyhow!("insert DMA-BUF channel: {err}"))?;
+        }
     }
 
     info!("overlay host running");
@@ -340,6 +502,14 @@ struct DragState {
     pointer_start: (f64, f64),
 }
 
+struct PendingDmabuf {
+    seq: u64,
+    width: u32,
+    height: u32,
+    rects: Vec<Rect>,
+    params: zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+}
+
 struct Overlay {
     connection: Connection,
     registry_state: RegistryState,
@@ -347,6 +517,18 @@ struct Overlay {
     output_state: OutputState,
     relative_pointer_state: RelativePointerState,
     shm: Shm,
+    dmabuf_state: DmabufState,
+    dmabuf_feedback: Option<DmabufFeedback>,
+    dmabuf_feedback_proxy: Option<ZwpLinuxDmabufFeedbackV1>,
+    dmabuf_requested: bool,
+    dmabuf_available: bool,
+    dmabuf_mode: bool,
+    dmabuf_rects: Vec<Rect>,
+    pending_dmabuf: HashMap<ObjectId, PendingDmabuf>,
+    waiting_dmabuf: Option<(DmabufFrameHeader, OwnedFd)>,
+    dmabuf_buffers: HashMap<ObjectId, u64>,
+    ordered_channel_retired: bool,
+    dmabuf_surface: wl_surface::WlSurface,
     qh: QueueHandle<Overlay>,
     compositor: CompositorState,
     layer_shell: LayerShell,
@@ -384,6 +566,7 @@ struct Overlay {
     initialized: bool,
     surface_lifecycle: surface_lifecycle::SurfaceLifecycle,
     last_frame_seq: Option<u64>,
+    latest_frame_seq: Option<u64>,
     acked_seq: Option<u64>,
 }
 
@@ -394,7 +577,17 @@ impl Overlay {
         }
         match inbound {
             Inbound::Control(control) => self.handle_control(control),
+            Inbound::OrderedControl(control) if !self.ordered_channel_retired => {
+                self.handle_control(control);
+            }
+            Inbound::OrderedControl(_) => {}
             Inbound::Frame(header, pixels) => self.handle_frame(header, pixels),
+            Inbound::Dmabuf(header, fd) if !self.ordered_channel_retired => {
+                self.handle_dmabuf(header, fd);
+            }
+            Inbound::Dmabuf(header, _) => {
+                self.reject_dmabuf(header.seq, "stale");
+            }
             Inbound::Closed => {
                 info!("Electron socket closed");
                 self.stop();
@@ -403,6 +596,21 @@ impl Overlay {
                 error!("{message}");
                 self.writer.send(&HostEvent::Error {
                     code: "SOCKET_READ_FAILED".into(),
+                    message,
+                });
+                self.stop();
+            }
+            Inbound::DmabufChannelClosed => {
+                debug!("DMA-BUF channel closed");
+            }
+            Inbound::DmabufChannelError(message) => {
+                if self.ordered_channel_retired {
+                    debug!("ignoring retired DMA-BUF channel error: {message}");
+                    return;
+                }
+                error!("{message}");
+                self.writer.send(&HostEvent::Error {
+                    code: "DMABUF_CHANNEL_FAILED".into(),
                     message,
                 });
                 self.stop();
@@ -420,6 +628,7 @@ impl Overlay {
                 x,
                 y,
                 output,
+                dmabuf,
             } => {
                 if protocol != PROTOCOL_VERSION {
                     self.writer.send(&HostEvent::Error {
@@ -432,6 +641,12 @@ impl Overlay {
                     return;
                 }
                 debug!("init {width}x{height} scale={scale:?} at ({x},{y}) output={output:?}");
+                self.dmabuf_requested = dmabuf;
+                self.ordered_channel_retired = !dmabuf;
+                self.dmabuf_available = dmabuf
+                    && self.dmabuf_feedback_proxy.is_some()
+                    && self.dmabuf_feedback.is_some()
+                    && self.supports_dmabuf_modifier(DRM_FORMAT_MOD_LINEAR);
                 self.x = x;
                 self.y = y;
                 if let Some(scale) = scale {
@@ -446,9 +661,10 @@ impl Overlay {
                 self.apply_margins();
                 self.layer.commit();
                 self.send_position();
-                if !self.ready_sent {
-                    self.send_ready();
-                }
+                // Init may arrive after the first layer configure, so emit the
+                // capability handshake again with the negotiated dimensions.
+                self.ready_sent = false;
+                self.send_ready();
             }
             Control::Size { width, height } => {
                 self.resize(width, height);
@@ -467,13 +683,16 @@ impl Overlay {
                 self.send_position();
             }
             Control::Show => {
-                if self.visible { return; }
+                if self.visible {
+                    return;
+                }
                 self.visible = true;
                 self.region_valid = false;
                 // Unmapping resets layer-shell state. Reapply it and issue an
                 // empty commit before waiting for a fresh configure.
                 self.layer.set_anchor(Anchor::TOP | Anchor::LEFT);
-                self.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                self.layer
+                    .set_keyboard_interactivity(KeyboardInteractivity::None);
                 self.layer.set_exclusive_zone(-1);
                 self.layer.set_layer(self.layer_kind);
                 self.layer.set_size(self.width, self.height);
@@ -482,11 +701,15 @@ impl Overlay {
                 self.draw();
             }
             Control::Hide => {
-                if !self.visible { return; }
+                if !self.visible {
+                    return;
+                }
                 self.cancel_touch();
                 self.cancel_drag();
                 self.pointer_focused = false;
                 self.visible = false;
+                self.cancel_pending_dmabuf("surface_hidden");
+                self.cancel_waiting_dmabuf("surface_hidden");
                 self.surface_lifecycle.replaced();
                 self.region_valid = false;
                 self.update_input_region();
@@ -502,7 +725,9 @@ impl Overlay {
             Control::Cursor { cursor } => {
                 self.cursor = cursor;
                 if self.pointer_focused {
-                    if let Some(pointer) = &self.themed_pointer { cursor::apply(pointer, &self.connection, &self.cursor); }
+                    if let Some(pointer) = &self.themed_pointer {
+                        cursor::apply(pointer, &self.connection, &self.cursor);
+                    }
                 }
             }
             Control::Layer { layer } => {
@@ -575,6 +800,13 @@ impl Overlay {
     }
 
     fn handle_frame(&mut self, header: FrameHeader, pixels: Vec<u8>) {
+        if self.latest_frame_seq.is_some_and(|seq| header.seq <= seq) {
+            self.reject_shm_frame(header.seq, "stale");
+            return;
+        }
+        self.latest_frame_seq = Some(header.seq);
+        self.dmabuf_mode = false;
+        self.dmabuf_rects.clear();
         self.last_frame_seq = Some(header.seq);
         if header.width == 0 || header.height == 0 {
             return;
@@ -595,6 +827,187 @@ impl Overlay {
         self.latest = Some((header, pixels));
         if self.visible {
             self.draw();
+        }
+    }
+
+    fn handle_dmabuf(&mut self, header: DmabufFrameHeader, fd: OwnedFd) {
+        if !self.dmabuf_available {
+            self.reject_dmabuf(header.seq, "dmabuf_unavailable");
+            return;
+        }
+        if !self.visible {
+            self.reject_dmabuf(header.seq, "surface_hidden");
+            return;
+        }
+        if header.width != self.buffer_width || header.height != self.buffer_height {
+            self.reject_dmabuf(header.seq, "size_mismatch");
+            return;
+        }
+        if !self.surface_lifecycle.can_attach() {
+            self.queue_dmabuf_for_configure(header, fd);
+            return;
+        }
+        if self.latest_frame_seq.is_some_and(|seq| header.seq <= seq) {
+            self.reject_dmabuf(header.seq, "stale");
+            return;
+        }
+        self.latest_frame_seq = Some(header.seq);
+        let plane = header.planes[0];
+        debug!(
+            "DMA-BUF seq={} timestamp={}us {}x{} modifier={} offset={} stride={} size={}",
+            header.seq,
+            header.timestamp_us,
+            header.width,
+            header.height,
+            header.modifier,
+            plane.offset,
+            plane.stride,
+            plane.size
+        );
+        let Some(modifier) = protocol::parse_modifier(&header.modifier) else {
+            self.reject_dmabuf(header.seq, "invalid_modifier");
+            return;
+        };
+        if modifier != DRM_FORMAT_MOD_LINEAR || !self.supports_dmabuf_modifier(modifier) {
+            self.reject_dmabuf(header.seq, "unsupported_modifier");
+            return;
+        }
+
+        let Some(map_len) = (plane.offset as usize).checked_add(plane.size as usize) else {
+            self.reject_dmabuf(header.seq, "invalid_plane");
+            return;
+        };
+        if let Err(reason) = wait_for_dmabuf_acquire(&fd) {
+            self.reject_dmabuf(header.seq, reason);
+            return;
+        }
+        // DMA-BUF exporters reject MAP_PRIVATE mappings with EINVAL. Use a
+        // shared read-only view even though memmap2 exposes this constructor as
+        // unsafe; the mapping is only read below and is dropped after the copy.
+        let mapping = match unsafe { MmapOptions::new().len(map_len).map(&fd) } {
+            Ok(mapping) => mapping,
+            Err(err) => {
+                debug!("DMA-BUF map failed for seq {}: {err}", header.seq);
+                self.reject_dmabuf(header.seq, "map_failed");
+                return;
+            }
+        };
+        let start = plane.offset as usize;
+        let end = start + plane.size as usize;
+        if end > mapping.len()
+            || plane.stride < header.width.saturating_mul(4)
+            || (plane.stride as usize)
+                .checked_mul(header.height as usize)
+                .is_none_or(|required| required > plane.size as usize)
+        {
+            self.reject_dmabuf(header.seq, "invalid_plane");
+            return;
+        }
+        let rects = alpha_rects(
+            &mapping[start..end],
+            header.width,
+            header.height,
+            plane.stride as usize,
+            INPUT_ALPHA_THRESHOLD,
+            (if self.width.saturating_mul(self.height) > 300_000 {
+                6
+            } else {
+                INPUT_REGION_CELL
+            }) * self.buffer_scale.max(1) as u32,
+        );
+        debug!("DMA-BUF seq={} alpha regions={}", header.seq, rects.len());
+
+        let params = match self.dmabuf_state.create_params(&self.qh) {
+            Ok(params) => params,
+            Err(err) => {
+                warn!("create DMA-BUF params failed: {err}");
+                self.reject_dmabuf(header.seq, "params_failed");
+                return;
+            }
+        };
+        params.add(fd.as_fd(), 0, plane.offset, plane.stride, modifier);
+        let params_proxy = params.create(
+            header.width as i32,
+            header.height as i32,
+            DRM_FORMAT_ARGB8888,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+        );
+        self.pending_dmabuf.insert(
+            params_proxy.id(),
+            PendingDmabuf {
+                seq: header.seq,
+                width: header.width,
+                height: header.height,
+                rects,
+                params: params_proxy,
+            },
+        );
+    }
+
+    fn supports_dmabuf_modifier(&self, modifier: u64) -> bool {
+        if let Some(feedback) = &self.dmabuf_feedback {
+            let table = feedback.format_table();
+            return feedback.tranches().iter().any(|tranche| {
+                tranche.formats.iter().any(|index| {
+                    table.get(*index as usize).is_some_and(|format| {
+                        format.format == DRM_FORMAT_ARGB8888 && format.modifier == modifier
+                    })
+                })
+            });
+        }
+        self.dmabuf_state
+            .modifiers()
+            .iter()
+            .any(|format| format.format == DRM_FORMAT_ARGB8888 && format.modifier == modifier)
+    }
+
+    fn ack_dmabuf(&self, seq: u64, accepted: bool, reason: Option<&str>) {
+        debug!(
+            "DMA-BUF ack seq={seq} accepted={accepted} reason={}",
+            reason.unwrap_or("none")
+        );
+        self.writer.send(&HostEvent::FrameAck {
+            seq,
+            mode: FrameMode::Dmabuf,
+            accepted,
+            reason: reason.map(str::to_owned),
+        });
+    }
+
+    fn reject_dmabuf(&self, seq: u64, reason: &'static str) {
+        self.ack_dmabuf(seq, false, Some(reason));
+    }
+
+    fn reject_shm_frame(&self, seq: u64, reason: &'static str) {
+        self.writer.send(&HostEvent::FrameAck {
+            seq,
+            mode: FrameMode::Shm,
+            accepted: false,
+            reason: Some(reason.to_owned()),
+        });
+    }
+
+    fn cancel_pending_dmabuf(&mut self, reason: &'static str) {
+        let pending = self
+            .pending_dmabuf
+            .drain()
+            .map(|(_, pending)| pending)
+            .collect::<Vec<_>>();
+        for pending in pending {
+            self.reject_dmabuf(pending.seq, reason);
+            pending.params.destroy();
+        }
+    }
+
+    fn queue_dmabuf_for_configure(&mut self, header: DmabufFrameHeader, fd: OwnedFd) {
+        if let Some((stale, _)) = self.waiting_dmabuf.replace((header, fd)) {
+            self.reject_dmabuf(stale.seq, "stale");
+        }
+    }
+
+    fn cancel_waiting_dmabuf(&mut self, reason: &'static str) {
+        if let Some((waiting, _)) = self.waiting_dmabuf.take() {
+            self.reject_dmabuf(waiting.seq, reason);
         }
     }
 
@@ -670,28 +1083,40 @@ impl Overlay {
         }
 
         let scale = self.buffer_scale.max(1);
-        let rects = match self.latest.as_ref() {
-            Some((header, pixels)) => alpha_rects(
-                pixels,
-                header.width,
-                header.height,
-                header.stride as usize,
-                INPUT_ALPHA_THRESHOLD,
-                (if self.width.saturating_mul(self.height) > 300_000 {
-                    6
-                } else {
-                    INPUT_REGION_CELL
-                }) * scale as u32,
-            )
-            .into_iter()
-            .map(|rect| Rect {
-                x: rect.x / scale,
-                y: rect.y / scale,
-                width: ((rect.width + scale - 1) / scale).max(1),
-                height: ((rect.height + scale - 1) / scale).max(1),
-            })
-            .collect(),
-            None => Vec::new(),
+        let rects = if self.dmabuf_mode {
+            self.dmabuf_rects
+                .iter()
+                .map(|rect| Rect {
+                    x: rect.x / scale,
+                    y: rect.y / scale,
+                    width: ((rect.width + scale - 1) / scale).max(1),
+                    height: ((rect.height + scale - 1) / scale).max(1),
+                })
+                .collect()
+        } else {
+            match self.latest.as_ref() {
+                Some((header, pixels)) => alpha_rects(
+                    pixels,
+                    header.width,
+                    header.height,
+                    header.stride as usize,
+                    INPUT_ALPHA_THRESHOLD,
+                    (if self.width.saturating_mul(self.height) > 300_000 {
+                        6
+                    } else {
+                        INPUT_REGION_CELL
+                    }) * scale as u32,
+                )
+                .into_iter()
+                .map(|rect| Rect {
+                    x: rect.x / scale,
+                    y: rect.y / scale,
+                    width: ((rect.width + scale - 1) / scale).max(1),
+                    height: ((rect.height + scale - 1) / scale).max(1),
+                })
+                .collect(),
+                None => Vec::new(),
+            }
         };
 
         if self.region_valid && rects == self.last_rects {
@@ -716,7 +1141,12 @@ impl Overlay {
         if let Some(seq) = self.last_frame_seq {
             if self.acked_seq != Some(seq) {
                 self.acked_seq = Some(seq);
-                self.writer.send(&HostEvent::FrameAck { seq });
+                self.writer.send(&HostEvent::FrameAck {
+                    seq,
+                    mode: protocol::FrameMode::Shm,
+                    accepted: true,
+                    reason: None,
+                });
             }
         }
     }
@@ -760,10 +1190,12 @@ impl Overlay {
         // An output can disappear during the implicit grab. Release the
         // renderer's drag state before retiring the old surface.
         self.cancel_drag();
+        self.cancel_pending_dmabuf("surface_replaced");
+        self.cancel_waiting_dmabuf("surface_replaced");
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
-            surface,
+            surface.clone(),
             self.layer_kind,
             Some("cyrene-overlay"),
             Some(&output),
@@ -779,8 +1211,16 @@ impl Overlay {
         layer.commit();
 
         self.layer = layer;
+        self.dmabuf_surface = surface;
         self.surface_lifecycle.replaced();
         self.output = Some(output.clone());
+        self.dmabuf_feedback = None;
+        self.dmabuf_feedback_proxy = None;
+        self.dmabuf_available = false;
+        if self.ready_sent {
+            self.ready_sent = false;
+            self.send_ready();
+        }
         if let Some(info) = self.output_state.info(&output) {
             if let Some((w, h)) = info.logical_size {
                 self.output_size = (w, h);
@@ -791,29 +1231,71 @@ impl Overlay {
         self.clamp_position();
         self.apply_margins();
         self.layer.commit();
+        if self.dmabuf_requested {
+            match self
+                .dmabuf_state
+                .get_surface_feedback(&self.dmabuf_surface, &self.qh)
+            {
+                Ok(proxy) => self.dmabuf_feedback_proxy = Some(proxy),
+                Err(err) => {
+                    self.dmabuf_feedback_proxy = None;
+                    warn!("DMA-BUF surface feedback is unavailable after output switch: {err}");
+                }
+            }
+        }
         self.send_position();
     }
 
     fn finish_drag(&mut self, drag: &DragState) {
-        let origin = self.output.as_ref().and_then(|output| self.output_state.info(output))
-            .and_then(|info| info.logical_position).unwrap_or((0, 0));
-        let pointer = (origin.0 as f64 + drag.start_x as f64 + drag.pointer_start.0 + drag.accum_x,
-            origin.1 as f64 + drag.start_y as f64 + drag.pointer_start.1 + drag.accum_y);
-        let global = (origin.0 + drag.start_x + drag.accum_x.round() as i32,
-            origin.1 + drag.start_y + drag.accum_y.round() as i32);
-        let outputs: Vec<_> = self.output_state.outputs().filter_map(|output| {
-            let info = self.output_state.info(&output)?;
-            let (x, y) = info.logical_position?; let (width, height) = info.logical_size?;
-            Some(output_layout::OutputRect { output, x, y, width, height })
-        }).collect();
+        let origin = self
+            .output
+            .as_ref()
+            .and_then(|output| self.output_state.info(output))
+            .and_then(|info| info.logical_position)
+            .unwrap_or((0, 0));
+        let pointer = (
+            origin.0 as f64 + drag.start_x as f64 + drag.pointer_start.0 + drag.accum_x,
+            origin.1 as f64 + drag.start_y as f64 + drag.pointer_start.1 + drag.accum_y,
+        );
+        let global = (
+            origin.0 + drag.start_x + drag.accum_x.round() as i32,
+            origin.1 + drag.start_y + drag.accum_y.round() as i32,
+        );
+        let outputs: Vec<_> = self
+            .output_state
+            .outputs()
+            .filter_map(|output| {
+                let info = self.output_state.info(&output)?;
+                let (x, y) = info.logical_position?;
+                let (width, height) = info.logical_size?;
+                Some(output_layout::OutputRect {
+                    output,
+                    x,
+                    y,
+                    width,
+                    height,
+                })
+            })
+            .collect();
         if let Some(target) = output_layout::target_output(&outputs, pointer).cloned() {
-            let target_origin = self.output_state.info(&target).and_then(|info| info.logical_position).unwrap_or((0, 0));
-            self.x = global.0 - target_origin.0; self.y = global.1 - target_origin.1;
-            if self.output.as_ref() != Some(&target) { self.set_output(target); }
+            let target_origin = self
+                .output_state
+                .info(&target)
+                .and_then(|info| info.logical_position)
+                .unwrap_or((0, 0));
+            self.x = global.0 - target_origin.0;
+            self.y = global.1 - target_origin.1;
+            if self.output.as_ref() != Some(&target) {
+                self.set_output(target);
+            }
         } else {
-            self.x = global.0 - origin.0; self.y = global.1 - origin.1;
+            self.x = global.0 - origin.0;
+            self.y = global.1 - origin.1;
         }
-        self.clamp_position(); self.apply_margins(); self.layer.commit(); self.send_position();
+        self.clamp_position();
+        self.apply_margins();
+        self.layer.commit();
+        self.send_position();
     }
 
     fn send_ready(&mut self) {
@@ -832,6 +1314,7 @@ impl Overlay {
             height: self.height,
             output,
             scale: self.buffer_scale,
+            dmabuf: self.dmabuf_available,
         });
     }
 
@@ -839,9 +1322,18 @@ impl Overlay {
         if !self.initialized {
             return;
         }
-        let info = self.output.as_ref().and_then(|output| self.output_state.info(output));
-        let origin = info.as_ref().and_then(|info| info.logical_position).unwrap_or((0, 0));
-        let output_scale = info.as_ref().map(|info| info.scale_factor.max(1)).unwrap_or(1);
+        let info = self
+            .output
+            .as_ref()
+            .and_then(|output| self.output_state.info(output));
+        let origin = info
+            .as_ref()
+            .and_then(|info| info.logical_position)
+            .unwrap_or((0, 0));
+        let output_scale = info
+            .as_ref()
+            .map(|info| info.scale_factor.max(1))
+            .unwrap_or(1);
         self.writer.send(&HostEvent::Position {
             x: self.x,
             y: self.y,
@@ -877,19 +1369,39 @@ impl Overlay {
             self.send_pointer(PointerEventName::Enter, x, y, None, time);
             self.send_pointer(PointerEventName::Motion, x, y, None, time);
         }
-        let button = if event.event == PointerEventName::Motion { None } else { Some(0x110) };
+        let button = if event.event == PointerEventName::Motion {
+            None
+        } else {
+            Some(0x110)
+        };
         self.send_pointer(event.event, x, y, button, time);
-        if event.event == PointerEventName::Up { self.send_pointer(PointerEventName::Leave, x, y, None, time); }
+        if event.event == PointerEventName::Up {
+            self.send_pointer(PointerEventName::Leave, x, y, None, time);
+        }
     }
 
     fn cancel_touch(&mut self) {
-        if let Some(event) = self.touch_input.cancel() { self.send_touch(event, None); }
+        if let Some(event) = self.touch_input.cancel() {
+            self.send_touch(event, None);
+        }
     }
 
     fn cancel_drag(&mut self) {
         if let Some(drag) = self.drag.take() {
-            self.send_pointer(PointerEventName::Cancel, drag.pointer_start.0, drag.pointer_start.1, Some(drag.button), None);
-            if drag.started { self.writer.send(&HostEvent::Drag { phase: DragPhase::End, x: self.x, y: self.y }); }
+            self.send_pointer(
+                PointerEventName::Cancel,
+                drag.pointer_start.0,
+                drag.pointer_start.1,
+                Some(drag.button),
+                None,
+            );
+            if drag.started {
+                self.writer.send(&HostEvent::Drag {
+                    phase: DragPhase::End,
+                    x: self.x,
+                    y: self.y,
+                });
+            }
         }
     }
 
@@ -914,6 +1426,112 @@ impl Overlay {
     }
 }
 
+impl DmabufHandler for Overlay {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_feedback(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        proxy: &ZwpLinuxDmabufFeedbackV1,
+        feedback: DmabufFeedback,
+    ) {
+        // Output switches replace the surface feedback proxy. Ignore late
+        // events from the previous surface so they cannot restore stale
+        // format/modifier tables.
+        if self.dmabuf_feedback_proxy.as_ref() != Some(proxy) {
+            return;
+        }
+        self.dmabuf_feedback = Some(feedback);
+        let available = self.dmabuf_requested
+            && self.dmabuf_feedback_proxy.is_some()
+            && self.supports_dmabuf_modifier(DRM_FORMAT_MOD_LINEAR);
+        if available != self.dmabuf_available {
+            self.dmabuf_available = available;
+            if self.ready_sent {
+                // Surface feedback is asynchronous. Send a capability update so
+                // the controller can switch from bitmap fallback to DMA-BUF.
+                self.ready_sent = false;
+                self.send_ready();
+            }
+        }
+    }
+
+    fn created(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        params: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+        buffer: wl_buffer::WlBuffer,
+    ) {
+        let Some(pending) = self.pending_dmabuf.remove(&params.id()) else {
+            buffer.destroy();
+            return;
+        };
+        pending.params.destroy();
+        let reject_reason = if self
+            .latest_frame_seq
+            .is_some_and(|latest| pending.seq < latest)
+        {
+            Some("stale")
+        } else if !self.visible {
+            Some("surface_hidden")
+        } else if !self.surface_lifecycle.can_attach() {
+            Some("surface_not_configured")
+        } else if pending.width != self.buffer_width || pending.height != self.buffer_height {
+            Some("size_mismatch")
+        } else {
+            None
+        };
+        if let Some(reason) = reject_reason {
+            self.reject_dmabuf(pending.seq, reason);
+            buffer.destroy();
+            return;
+        }
+
+        self.dmabuf_mode = true;
+        self.latest = None;
+        self.dmabuf_rects = pending.rects;
+        self.region_valid = false;
+        self.update_input_region();
+        self.layer.wl_surface().attach(Some(&buffer), 0, 0);
+        self.layer
+            .wl_surface()
+            .damage_buffer(0, 0, pending.width as i32, pending.height as i32);
+        self.layer.commit();
+        self.dmabuf_buffers.insert(buffer.id(), pending.seq);
+        debug!("DMA-BUF imported seq={} and attached", pending.seq);
+    }
+
+    fn failed(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        params: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+    ) {
+        if let Some(pending) = self.pending_dmabuf.remove(&params.id()) {
+            warn!("DMA-BUF import failed for seq {}", pending.seq);
+            self.reject_dmabuf(pending.seq, "import_failed");
+            pending.params.destroy();
+        }
+    }
+
+    fn released(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        buffer: &wl_buffer::WlBuffer,
+    ) {
+        if let Some(seq) = self.dmabuf_buffers.remove(&buffer.id()) {
+            self.ack_dmabuf(seq, true, None);
+            debug!("DMA-BUF released seq={seq}");
+        }
+        buffer.destroy();
+    }
+}
+
 impl CompositorHandler for Overlay {
     fn scale_factor_changed(
         &mut self,
@@ -922,7 +1540,9 @@ impl CompositorHandler for Overlay {
         surface: &wl_surface::WlSurface,
         new_factor: i32,
     ) {
-        if surface != self.layer.wl_surface() { return; }
+        if surface != self.layer.wl_surface() {
+            return;
+        }
         self.scale = new_factor.max(1);
         self.send_position();
     }
@@ -952,8 +1572,16 @@ impl CompositorHandler for Overlay {
         surface: &wl_surface::WlSurface,
         output: &wl_output::WlOutput,
     ) {
-        if surface != self.layer.wl_surface() { return; }
-        if self.output.as_ref().is_some_and(|selected| selected != output) { return; }
+        if surface != self.layer.wl_surface() {
+            return;
+        }
+        if self
+            .output
+            .as_ref()
+            .is_some_and(|selected| selected != output)
+        {
+            return;
+        }
         self.output = Some(output.clone());
         if let Some(info) = self.output_state.info(output) {
             if let Some((w, h)) = info.logical_size {
@@ -1036,9 +1664,14 @@ impl OutputHandler for Overlay {
 
 impl LayerShellHandler for Overlay {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
-        if layer.wl_surface() != self.layer.wl_surface() { return; }
+        if layer.wl_surface() != self.layer.wl_surface() {
+            return;
+        }
         if let Some(output) = self.output.clone() {
-            let replacement = self.output_state.outputs().find(|candidate| candidate != &output);
+            let replacement = self
+                .output_state
+                .outputs()
+                .find(|candidate| candidate != &output);
             if let Some(next) = replacement {
                 self.set_output(next);
                 return;
@@ -1055,7 +1688,9 @@ impl LayerShellHandler for Overlay {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
-        if layer.wl_surface() != self.layer.wl_surface() { return; }
+        if layer.wl_surface() != self.layer.wl_surface() {
+            return;
+        }
         self.surface_lifecycle.configured();
         let (w, h) = configure.new_size;
         if w > 0 && h > 0 && (w != self.width || h != self.height) {
@@ -1065,10 +1700,15 @@ impl LayerShellHandler for Overlay {
             self.send_ready();
         }
         if self.visible {
+            if let Some((header, fd)) = self.waiting_dmabuf.take() {
+                self.handle_dmabuf(header, fd);
+            }
             self.draw();
         }
     }
 }
+
+delegate_dmabuf!(Overlay);
 
 impl SeatHandler for Overlay {
     fn seat_state(&mut self) -> &mut SeatState {
@@ -1115,14 +1755,32 @@ impl SeatHandler for Overlay {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Touch && self.touch.as_ref().and_then(|touch| touch.data::<TouchData>()).is_some_and(|data| data.seat() == &seat) {
+        if capability == Capability::Touch
+            && self
+                .touch
+                .as_ref()
+                .and_then(|touch| touch.data::<TouchData>())
+                .is_some_and(|data| data.seat() == &seat)
+        {
             self.cancel_touch();
-            if let Some(touch) = self.touch.take() { if touch.version() >= 3 { touch.release(); } }
+            if let Some(touch) = self.touch.take() {
+                if touch.version() >= 3 {
+                    touch.release();
+                }
+            }
         }
-        if capability == Capability::Pointer && self.pointer.as_ref().and_then(|pointer| pointer.data::<PointerData>()).is_some_and(|data| data.seat() == &seat) {
+        if capability == Capability::Pointer
+            && self
+                .pointer
+                .as_ref()
+                .and_then(|pointer| pointer.data::<PointerData>())
+                .is_some_and(|data| data.seat() == &seat)
+        {
             self.cancel_drag();
             self.pointer_focused = false;
-            if let Some(relative) = self.relative_pointer.take() { relative.destroy(); }
+            if let Some(relative) = self.relative_pointer.take() {
+                relative.destroy();
+            }
             self.pointer = None;
             // ThemedPointer owns and releases wl_pointer; releasing the clone as well is a protocol error.
             self.themed_pointer = None;
@@ -1151,7 +1809,9 @@ impl PointerHandler for Overlay {
             match event.kind {
                 PointerEventKind::Enter { .. } => {
                     self.pointer_focused = true;
-                    if let Some(pointer) = &self.themed_pointer { cursor::apply(pointer, _conn, &self.cursor); }
+                    if let Some(pointer) = &self.themed_pointer {
+                        cursor::apply(pointer, _conn, &self.cursor);
+                    }
                     self.send_pointer(PointerEventName::Enter, x, y, None, None);
                 }
                 PointerEventKind::Leave { .. } => {
@@ -1182,7 +1842,11 @@ impl PointerHandler for Overlay {
                         if let Some(drag) = self.drag.take() {
                             if drag.started {
                                 self.finish_drag(&drag);
-                                self.writer.send(&HostEvent::Drag { phase: DragPhase::End, x: self.x, y: self.y });
+                                self.writer.send(&HostEvent::Drag {
+                                    phase: DragPhase::End,
+                                    x: self.x,
+                                    y: self.y,
+                                });
                             }
                         }
                     }
@@ -1292,7 +1956,9 @@ impl TouchHandler for Overlay {
         if !self.visible || &surface != self.layer.wl_surface() {
             return;
         }
-        if let Some(event) = self.touch_input.down(id, position) { self.send_touch(event, Some(time)); }
+        if let Some(event) = self.touch_input.down(id, position) {
+            self.send_touch(event, Some(time));
+        }
     }
 
     fn up(
@@ -1304,7 +1970,9 @@ impl TouchHandler for Overlay {
         time: u32,
         id: i32,
     ) {
-        if let Some(event) = self.touch_input.up(id) { self.send_touch(event, Some(time)); }
+        if let Some(event) = self.touch_input.up(id) {
+            self.send_touch(event, Some(time));
+        }
     }
 
     fn motion(
@@ -1316,10 +1984,14 @@ impl TouchHandler for Overlay {
         id: i32,
         position: (f64, f64),
     ) {
-        if let Some(event) = self.touch_input.motion(id, position) { self.send_touch(event, Some(time)); }
+        if let Some(event) = self.touch_input.motion(id, position) {
+            self.send_touch(event, Some(time));
+        }
     }
 
-    fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch) { self.cancel_touch(); }
+    fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch) {
+        self.cancel_touch();
+    }
     fn shape(
         &mut self,
         _: &Connection,

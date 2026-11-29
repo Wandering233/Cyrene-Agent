@@ -98,6 +98,8 @@ linux:
       to: bin/cyrene-overlay-host
     - from: resources/bin/linux/cyrene-overlay-fullscreen
       to: bin/cyrene-overlay-fullscreen
+    - from: resources/bin/linux/cyrene-fd-bridge.node
+      to: bin/cyrene-fd-bridge.node
     - from: resources/bin/linux/SHA256SUMS
       to: bin/SHA256SUMS
   category: Utility

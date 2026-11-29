@@ -7,28 +7,10 @@ pub const MAX_FRAME_BYTES: usize = 128 * 1024 * 1024;
 #[derive(Debug)]
 pub enum Message { Control(Control), Frame(FrameHeader, Vec<u8>) }
 #[derive(Default)]
-pub struct Decoder { initialized: bool, scale: u32, last_seq: Option<u64> }
-impl Decoder {
-    pub fn next(&mut self, reader: &mut impl BufRead) -> Result<Option<Message>, String> {
-        let mut line = Vec::new();
-        let bytes = reader.take((MAX_LINE_BYTES + 1) as u64).read_until(b'\n', &mut line)
-            .map_err(|e| format!("socket read failed: {e}"))?;
-        if bytes == 0 { return Ok(None); }
-        if bytes > MAX_LINE_BYTES { return Err("socket line too long".into()); }
-        if line.last() != Some(&b'\n') { return Err("truncated control line".into()); }
-        let value: Value = serde_json::from_slice(&line).map_err(|e| format!("invalid JSON: {e}"))?;
-        if value.get("type").and_then(Value::as_str) == Some("frame") {
-            if !self.initialized { return Err("frame before init".into()); }
-            let header: FrameHeader = serde_json::from_value(value).map_err(|e| format!("invalid frame header: {e}"))?;
-            if self.last_seq.is_some_and(|seq| header.seq <= seq) { return Err("frame sequence out of order".into()); }
-            let len = header.byte_len().filter(|len| *len <= MAX_FRAME_BYTES).ok_or("invalid frame dimensions/stride")?;
-            let mut pixels = vec![0; len];
-            reader.read_exact(&mut pixels).map_err(|e| format!("truncated frame: {e}"))?;
-            self.last_seq = Some(header.seq);
-            return Ok(Some(Message::Frame(header, pixels)));
-        }
-        let control: Control = serde_json::from_value(value).map_err(|e| format!("invalid control: {e}"))?;
-        match &control {
+pub struct ControlState { initialized: bool, scale: u32 }
+impl ControlState {
+    pub fn apply(&mut self, control: &Control) -> Result<(), String> {
+        match control {
             Control::Init { width, height, scale, .. } => {
                 let scale = scale.unwrap_or(1);
                 if !(1..=8).contains(&scale) || !valid_size(*width, *height, scale as u32) {
@@ -42,6 +24,33 @@ impl Decoder {
             Control::Size { width, height } if !valid_size(*width, *height, self.scale) => return Err("invalid size".into()),
             _ => {},
         }
+        Ok(())
+    }
+    pub fn initialized(&self) -> bool { self.initialized }
+}
+#[derive(Default)]
+pub struct Decoder { control: ControlState, last_seq: Option<u64> }
+impl Decoder {
+    pub fn next(&mut self, reader: &mut impl BufRead) -> Result<Option<Message>, String> {
+        let mut line = Vec::new();
+        let bytes = reader.take((MAX_LINE_BYTES + 1) as u64).read_until(b'\n', &mut line)
+            .map_err(|e| format!("socket read failed: {e}"))?;
+        if bytes == 0 { return Ok(None); }
+        if bytes > MAX_LINE_BYTES { return Err("socket line too long".into()); }
+        if line.last() != Some(&b'\n') { return Err("truncated control line".into()); }
+        let value: Value = serde_json::from_slice(&line).map_err(|e| format!("invalid JSON: {e}"))?;
+        if value.get("type").and_then(Value::as_str) == Some("frame") {
+            if !self.control.initialized() { return Err("frame before init".into()); }
+            let header: FrameHeader = serde_json::from_value(value).map_err(|e| format!("invalid frame header: {e}"))?;
+            if self.last_seq.is_some_and(|seq| header.seq <= seq) { return Err("frame sequence out of order".into()); }
+            let len = header.byte_len().filter(|len| *len <= MAX_FRAME_BYTES).ok_or("invalid frame dimensions/stride")?;
+            let mut pixels = vec![0; len];
+            reader.read_exact(&mut pixels).map_err(|e| format!("truncated frame: {e}"))?;
+            self.last_seq = Some(header.seq);
+            return Ok(Some(Message::Frame(header, pixels)));
+        }
+        let control: Control = serde_json::from_value(value).map_err(|e| format!("invalid control: {e}"))?;
+        self.control.apply(&control)?;
         Ok(Some(Message::Control(control)))
     }
 }

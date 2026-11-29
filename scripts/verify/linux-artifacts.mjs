@@ -6,7 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
-const binaries = ["cyrene-overlay-host", "cyrene-overlay-fullscreen"];
+const artifacts = [
+  { name: "cyrene-overlay-host", executable: true },
+  { name: "cyrene-overlay-fullscreen", executable: true },
+  { name: "cyrene-fd-bridge.node", executable: false },
+];
+const artifactsByName = new Set(artifacts.map(({ name }) => name));
 
 async function digestFile(file, algorithm, encoding = "hex") {
   const hash = createHash(algorithm);
@@ -31,7 +36,9 @@ export async function verifyLinuxArtifacts({ releaseDir, version, expectedPublis
   }
   const imageInfo = await checkFile(appImage, true);
   await checkFile("latest-linux.yml");
-  for (const binary of binaries) await checkFile(`linux-unpacked/resources/bin/${binary}`, true);
+  for (const artifact of artifacts) {
+    await checkFile(`linux-unpacked/resources/bin/${artifact.name}`, artifact.executable);
+  }
   await checkFile("linux-unpacked/resources/bin/SHA256SUMS");
   await checkFile("linux-unpacked/resources/bin/appimage-worker.py");
   if (workerScript) {
@@ -58,18 +65,18 @@ export async function verifyLinuxArtifacts({ releaseDir, version, expectedPublis
     const entries = new Map();
     const sums = await readFile(path.join(binDir, "SHA256SUMS"), "utf8");
     for (const line of sums.split(/\r?\n/).filter((line) => line.trim())) {
-      const match = /^([a-f0-9]{64})  ([a-z0-9-]+)$/.exec(line);
-      if (!match || !binaries.includes(match[2]) || entries.has(match[2])) {
+      const match = /^([a-f0-9]{64})  ([a-z0-9.-]+)$/.exec(line);
+      if (!match || !artifactsByName.has(match[2]) || entries.has(match[2])) {
         throw new Error("invalid, unexpected or duplicate SHA256SUMS entry");
       }
       entries.set(match[2], match[1]);
     }
-    for (const binary of binaries) {
-      if (!entries.has(binary)) { errors.push(`SHA256SUMS: missing ${binary}`); continue; }
-      const digest = await digestFile(path.join(binDir, binary), "sha256");
-      if (digest !== entries.get(binary)) errors.push(`SHA256SUMS mismatch: ${binary}`);
-      if (stagedBinDir && digest !== await digestFile(path.join(stagedBinDir, binary), "sha256")) {
-        errors.push(`staged host mismatch: ${binary}`);
+    for (const artifact of artifacts) {
+      if (!entries.has(artifact.name)) { errors.push(`SHA256SUMS: missing ${artifact.name}`); continue; }
+      const digest = await digestFile(path.join(binDir, artifact.name), "sha256");
+      if (digest !== entries.get(artifact.name)) errors.push(`SHA256SUMS mismatch: ${artifact.name}`);
+      if (stagedBinDir && digest !== await digestFile(path.join(stagedBinDir, artifact.name), "sha256")) {
+        errors.push(`staged native artifact mismatch: ${artifact.name}`);
       }
     }
   } catch (error) { errors.push(`SHA256SUMS: ${error.message}`); }

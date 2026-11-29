@@ -9,7 +9,7 @@ app.whenReady().then(async()=>{
     const {AppImageTransaction}=require(path.join(repo,'dist/main/main/updater/appimage-transaction.js'));
     const {createAppUpdateService}=require(path.join(repo,'dist/main/main/updater/app-update-service.js'));
     const updater=new TransactionalAppImageUpdater({provider:'generic',url:process.env.CYRENE_UPDATE_TEST_FEED},undefined,
-      target=>new AppImageTransaction({target,currentVersion:app.getVersion(),hostVersion:'0.1.5',workerScript:path.join(repo,'scripts/update/appimage-worker.py'),healthTimeoutMs:4000}));
+      target=>new AppImageTransaction({target,currentVersion:app.getVersion(),hostVersion:'0.2.0',workerScript:path.join(repo,'scripts/update/appimage-worker.py'),healthTimeoutMs:4000}));
     updater.forceDevUpdateConfig=true;updater.disableDifferentialDownload=true;
     const service=createAppUpdateService({updater,currentVersion:app.getVersion(),isPackaged:true});
     await service.check();

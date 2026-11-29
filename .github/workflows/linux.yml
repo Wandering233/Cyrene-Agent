@@ -23,6 +23,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run verify:fd-bridge
       - run: pnpm run check:main
       - run: pnpm run check:preload
       - run: pnpm run check:renderer
@@ -33,6 +34,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Wayland host build dependencies
         run: |

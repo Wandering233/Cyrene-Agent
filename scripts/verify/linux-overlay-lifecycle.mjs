@@ -117,7 +117,7 @@ try {
     const send = (message) => socket.write(JSON.stringify(message) + "\n");
     const initialX = Math.round(Math.max(50, main.width / main.scale / 2 - 40));
     const initialY = Math.round(Math.max(60, main.height / main.scale / 2 - 50));
-    const init = (name, x = initialX) => send({ type: "init", protocol: 1, width: 80, height: 100, x, y: initialY, scale: 1, output: name });
+    const init = (name, x = initialX) => send({ type: "init", protocol: 2, width: 80, height: 100, x, y: initialY, scale: 1, output: name });
     init(main.name); send({ type: "show" });
     const pixels = Buffer.alloc(80 * 100 * 4);
     for (let i = 0; i < pixels.length; i += 4) { pixels[i + 1] = 180; pixels[i + 3] = 255; }

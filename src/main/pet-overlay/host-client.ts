@@ -5,19 +5,28 @@ import os from "node:os";
 import path from "node:path";
 import {
   encodeControl,
+  encodeDmabufFrameHeader,
   encodeFrameHeader,
   OVERLAY_HOST_VERSION,
   parseHostEvent,
   PROTOCOL_VERSION,
   type ControlMessage,
+  type DmabufFrameHeader,
   type HostEvent,
+  type InitMessage,
+  type InteractiveMessage,
+  type LayerMessage,
+  type CursorMessage,
 } from "./protocol";
+import { openDmabufFdChannel, type DmabufFdChannel } from "./dmabuf-channel";
 
 export interface OverlayHostCallbacks {
   onEvent(event: HostEvent): void;
   onFailure(error: Error): void;
   onLog(message: string): void;
 }
+
+export type DmabufSendResult = "sent" | "backpressure" | "fatal";
 
 interface StartWaiter {
   resolve(): void;
@@ -42,12 +51,22 @@ export class PetOverlayHostClient {
   private ready = false;
   private stopped = false;
   private waiter: StartWaiter | null = null;
+  private dmabufChannel: DmabufFdChannel | null = null;
+  private dmabufReady = false;
+  private bitmapFallbackActive = false;
+  private pendingDmabufControls: Buffer[] = [];
+  private latestInit: InitMessage | null = null;
+  private latestLayer: LayerMessage | null = null;
+  private latestCursor: CursorMessage | null = null;
+  private latestInteractive: InteractiveMessage | null = null;
+  private latestVisibility: "show" | "hide" | null = null;
   private readonly callbacks: OverlayHostCallbacks;
 
   constructor(
     private readonly binaryPath: string,
     callbacks: OverlayHostCallbacks,
     private readonly extraArgs: string[] = [],
+    private readonly dmabufAddonPath?: string,
   ) {
     this.socketPath = path.join(
       os.tmpdir(),
@@ -58,6 +77,10 @@ export class PetOverlayHostClient {
 
   get socketFilePath(): string {
     return this.socketPath;
+  }
+
+  hasDmabufChannel(): boolean {
+    return this.dmabufChannel !== null;
   }
 
   async start(timeoutMs = 8000): Promise<void> {
@@ -83,10 +106,45 @@ export class PetOverlayHostClient {
       this.waiter = { resolve, reject, timer };
     });
 
-    const child = spawn(this.binaryPath, ["--socket", this.socketPath, ...this.extraArgs], {
-      stdio: ["ignore", "ignore", "pipe"],
-      env: process.env,
-    });
+    let dmabufChannel: DmabufFdChannel | null = null;
+    if (this.dmabufAddonPath) {
+      try {
+        dmabufChannel = openDmabufFdChannel(this.dmabufAddonPath);
+      } catch (error) {
+        this.callbacks.onLog(
+          `DMA-BUF bridge unavailable; using bitmap fallback: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    this.dmabufChannel = dmabufChannel;
+    const childArgs = [
+      "--socket",
+      this.socketPath,
+      ...this.extraArgs,
+      // Node remaps the stdio array entry at index 3 to child fd 3. The
+      // parent-side receiver descriptor number is unrelated in the child.
+      ...(dmabufChannel ? ["--dmabuf-fd", "3"] : []),
+    ];
+    let child: ChildProcess;
+    try {
+      child = spawn(this.binaryPath, childArgs, {
+        stdio: dmabufChannel
+          ? ["ignore", "ignore", "pipe", dmabufChannel.receiverFd]
+          : ["ignore", "ignore", "pipe"],
+        env: process.env,
+      });
+    } catch (error) {
+      dmabufChannel?.close();
+      this.dmabufChannel = null;
+      this.rejectWaiter(error instanceof Error ? error : new Error(String(error)));
+      server.close();
+      this.server = null;
+      await rm(this.socketPath, { force: true });
+      throw error;
+    }
+    dmabufChannel?.closeReceiverAfterSpawn();
     this.child = child;
 
     child.stderr?.setEncoding("utf8");
@@ -114,9 +172,91 @@ export class PetOverlayHostClient {
   }
 
   sendControl(message: ControlMessage): void {
+    this.recordControl(message);
+    const encoded = encodeControl(message);
+    if (this.dmabufChannel && !this.bitmapFallbackActive) {
+      // Once ordered controls are queued, later controls must use the same
+      // channel until the queue drains. Otherwise a new size/show could
+      // overtake an older one on the ordinary stream.
+      this.pendingDmabufControls.push(encoded);
+      this.flushDmabufControls();
+      return;
+    }
     const socket = this.socket;
     if (!socket || socket.destroyed) return;
-    socket.write(encodeControl(message));
+    socket.write(encoded);
+  }
+
+  private recordControl(message: ControlMessage): void {
+    switch (message.type) {
+      case "init":
+        this.latestInit = { ...message };
+        break;
+      case "size":
+        if (this.latestInit) {
+          this.latestInit = { ...this.latestInit, width: message.width, height: message.height };
+        }
+        break;
+      case "move":
+        if (this.latestInit) this.latestInit = { ...this.latestInit, x: message.x, y: message.y };
+        break;
+      case "layer":
+        this.latestLayer = { ...message };
+        break;
+      case "cursor":
+        this.latestCursor = { ...message };
+        break;
+      case "interactive":
+        this.latestInteractive = { ...message };
+        break;
+      case "show":
+      case "hide":
+        this.latestVisibility = message.type;
+        break;
+      case "quit":
+        break;
+    }
+  }
+
+  private writeBitmapBootstrap(): void {
+    const socket = this.socket;
+    if (!socket || socket.destroyed || !this.latestInit) return;
+    const messages: ControlMessage[] = [
+      { ...this.latestInit, dmabuf: false },
+      ...(this.latestLayer ? [this.latestLayer] : []),
+      ...(this.latestCursor ? [this.latestCursor] : []),
+      ...(this.latestInteractive ? [this.latestInteractive] : []),
+      ...(this.latestVisibility ? [{ type: this.latestVisibility }] : []),
+    ];
+    for (const message of messages) socket.write(encodeControl(message));
+  }
+
+  private sendFailure(error: unknown): "backpressure" | "fatal" {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === "EAGAIN" || code === "ENOBUFS" ? "backpressure" : "fatal";
+  }
+
+  private flushDmabufControls(): "flushed" | "backpressure" | "fatal" {
+    const channel = this.dmabufChannel;
+    if (!channel) return "fatal";
+    while (this.pendingDmabufControls.length > 0) {
+      const encoded = this.pendingDmabufControls[0];
+      try {
+        if (!channel.send(encoded)) return "fatal";
+      } catch (error) {
+        const result = this.sendFailure(error);
+        if (result === "fatal") {
+          this.callbacks.onLog(
+            `DMA-BUF control send failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+        return result;
+      }
+      this.pendingDmabufControls.shift();
+    }
+    return "flushed";
   }
 
   /**
@@ -125,6 +265,7 @@ export class PetOverlayHostClient {
    * than a dropped frame.
    */
   sendFrame(seq: number, bitmap: Buffer, width: number, height: number): boolean {
+    if (this.dmabufChannel && !this.bitmapFallbackActive) return false;
     const socket = this.socket;
     if (!this.ready || !socket || socket.destroyed) return false;
     if (socket.writableLength > bitmap.length * 2) return false;
@@ -135,23 +276,70 @@ export class PetOverlayHostClient {
     return true;
   }
 
-  stop(): void {
-    if (this.stopped) return;
+  setDmabufReady(ready: boolean): void {
+    // Output switches temporarily invalidate surface feedback. Keep controls
+    // on the ordered channel and resume DMA-BUF if capability returns.
+    this.dmabufReady = ready && this.dmabufChannel !== null && !this.bitmapFallbackActive;
+  }
+
+  enterBitmapFallback(): void {
+    if (this.bitmapFallbackActive) return;
+    this.bitmapFallbackActive = true;
+    this.dmabufReady = false;
+    // The ordinary stream has not seen controls while DMA-BUF mode was
+    // active. Rebuild its decoder/surface state from the latest snapshot,
+    // then subsequent bitmap frames share that stream and stay ordered.
+    this.pendingDmabufControls.length = 0;
+    this.writeBitmapBootstrap();
+  }
+
+  sendDmabufFrame(header: DmabufFrameHeader, fd: number): DmabufSendResult {
+    const channel = this.dmabufChannel;
+    if (!this.ready || !this.dmabufReady || !channel) return "fatal";
+    const controlResult = this.flushDmabufControls();
+    if (controlResult !== "flushed") return controlResult;
+    try {
+      return channel.send(encodeDmabufFrameHeader(header), fd) ? "sent" : "fatal";
+    } catch (error) {
+      const result = this.sendFailure(error);
+      if (result === "fatal") {
+        this.callbacks.onLog(
+          `DMA-BUF send failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return result;
+    }
+  }
+
+  stop(onStopped?: () => void): void {
+    if (this.stopped) {
+      onStopped?.();
+      return;
+    }
     this.stopped = true;
     this.ready = false;
+    this.dmabufReady = false;
     this.rejectWaiter(new Error("overlay host stopped"));
 
     this.sendControl({ type: "quit" });
     this.socket?.end();
     this.socket?.destroy();
     this.socket = null;
+    this.pendingDmabufControls.length = 0;
+    this.dmabufChannel?.close();
+    this.dmabufChannel = null;
 
     const child = this.child;
     this.child = null;
-    if (child && child.exitCode === null) {
+    const childRunning = child !== null && child.exitCode === null && child.signalCode === null;
+    if (onStopped) {
+      if (childRunning) child.once("exit", onStopped);
+      else queueMicrotask(onStopped);
+    }
+    if (child && childRunning) {
       child.kill("SIGTERM");
       setTimeout(() => {
-        if (child.exitCode === null) child.kill("SIGKILL");
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       }, 750).unref();
     }
 
@@ -187,6 +375,14 @@ export class PetOverlayHostClient {
   }
 
   private handleEvent(event: HostEvent): void {
+    if (event.type === "position" && this.latestInit) {
+      this.latestInit = {
+        ...this.latestInit,
+        x: event.x,
+        y: event.y,
+        output: event.output ?? undefined,
+      };
+    }
     if (event.type === "ready") {
       if (event.version !== OVERLAY_HOST_VERSION) {
         this.fail(new Error(
@@ -200,6 +396,16 @@ export class PetOverlayHostClient {
         ));
         return;
       }
+      if (this.latestInit) {
+        this.latestInit = {
+          ...this.latestInit,
+          width: event.width,
+          height: event.height,
+          output: event.output ?? undefined,
+          scale: event.scale,
+        };
+      }
+      this.setDmabufReady(event.dmabuf);
       this.ready = true;
       this.waiter?.resolve();
       this.clearWaiter();

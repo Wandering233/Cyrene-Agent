@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   encodeControl,
+  encodeDmabufFrameHeader,
   frameStride,
   parseHostEvent,
   pointerButtonName,
@@ -14,11 +15,23 @@ describe("pet overlay protocol", () => {
   });
 
   it("parses host events and rejects malformed lines", () => {
-    expect(parseHostEvent('{"type":"ready","protocol":1,"version":"0.1.5","width":400,"height":500,"output":null,"scale":1}'))
-      .toEqual({ type: "ready", protocol: 1, version: "0.1.5", width: 400, height: 500, output: null, scale: 1 });
+    expect(parseHostEvent('{"type":"ready","protocol":2,"version":"0.2.0","width":400,"height":500,"output":null,"scale":1,"dmabuf":true}'))
+      .toEqual({ type: "ready", protocol: 2, version: "0.2.0", width: 400, height: 500, output: null, scale: 1, dmabuf: true });
     expect(parseHostEvent("")).toBeNull();
     expect(parseHostEvent("not json")).toBeNull();
     expect(parseHostEvent('{"type":42}')).toBeNull();
+  });
+
+  it("parses DMA-BUF rejection reasons", () => {
+    expect(parseHostEvent(
+      '{"type":"frame_ack","seq":7,"mode":"dmabuf","accepted":false,"reason":"import_failed"}',
+    )).toEqual({
+      type: "frame_ack",
+      seq: 7,
+      mode: "dmabuf",
+      accepted: false,
+      reason: "import_failed",
+    });
   });
 
   it("parses axis deltas", () => {
@@ -39,6 +52,17 @@ describe("pet overlay protocol", () => {
     expect(frameStride(400 * 500 * 4 - 1, 400, 500)).toBeNull();
     expect(frameStride(100, 400, 500)).toBeNull();
     expect(frameStride(400 * 500 * 4, 0, 500)).toBeNull();
+  });
+
+  it("encodes one self-contained DMA-BUF seqpacket header", () => {
+    const encoded = encodeDmabufFrameHeader({
+      type: "frame_dmabuf", seq: 7, width: 400, height: 500,
+      pixelFormat: "argb8888", modifier: "0",
+      planes: [{ offset: 0, stride: 1600, size: 800_000 }],
+      timestampUs: 123, dirtyRect: { x: 1, y: 2, width: 30, height: 40 },
+    });
+    expect(encoded.toString("utf8").endsWith("\n")).toBe(true);
+    expect(JSON.parse(encoded)).toMatchObject({ type: "frame_dmabuf", seq: 7, modifier: "0" });
   });
 
   it("maps Linux input button codes", () => {

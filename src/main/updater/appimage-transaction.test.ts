@@ -164,13 +164,13 @@ describe.skipIf(process.platform !== "linux")("AppImage 文件与进程事务", 
     await wait(async()=> (await readAppImageJournal(c.target))?.phase==="installed");
     const resources=path.join(directory,"resources");const bin=path.join(resources,"bin");await import("node:fs/promises").then(fs=>fs.mkdir(bin,{recursive:true}));
     const records=[];
-    for(const name of ["cyrene-overlay-host","cyrene-overlay-fullscreen"]){const body=`#!/bin/sh\nprintf '%s\\n' '${name} 0.1.4'\n`;await executable(path.join(bin,name),body);records.push(`${createHash("sha256").update(body).digest("hex")}  ${name}`);}
+    for(const name of ["cyrene-overlay-host","cyrene-overlay-fullscreen","cyrene-fd-bridge.node"]){const body=name.endsWith(".node")?"addon 0.1.4":`#!/bin/sh\nprintf '%s\\n' '${name} 0.1.4'\n`;await executable(path.join(bin,name),body);records.push(`${createHash("sha256").update(body).digest("hex")}  ${name}`);}
     await writeFile(path.join(bin,"SHA256SUMS"),records.join("\n")+"\n");
     await expect(confirmAppImageHealth({target:c.target,currentVersion:"1.0.1",resourcesPath:resources,hostVersion:"0.1.5"})).rejects.toThrow("HOST_VERSION");
     expect((await readdir(appImageUpdateDirectory(c.target))).some(name=>name.startsWith("health-"))).toBe(false);
     await expect(confirmAppImageHealth({target:c.target,currentVersion:"1.0.1",resourcesPath:resources,hostVersion:"0.1.5",token:"wrong"})).rejects.toThrow("HEALTH_VERSION");
     const correct=[];
-    for(const name of ["cyrene-overlay-host","cyrene-overlay-fullscreen"]){const body=`#!/bin/sh\nprintf '%s\\n' '${name} 0.1.6'\n`;await executable(path.join(bin,name),body);correct.push(`${createHash("sha256").update(body).digest("hex")}  ${name}`);}
+    for(const name of ["cyrene-overlay-host","cyrene-overlay-fullscreen","cyrene-fd-bridge.node"]){const body=name.endsWith(".node")?"addon 0.1.6":`#!/bin/sh\nprintf '%s\\n' '${name} 0.1.6'\n`;await executable(path.join(bin,name),body);correct.push(`${createHash("sha256").update(body).digest("hex")}  ${name}`);}
     await writeFile(path.join(bin,"SHA256SUMS"),correct.join("\n")+"\n");
     expect(await confirmAppImageHealth({target:c.target,currentVersion:"1.0.1",resourcesPath:resources,hostVersion:"0.1.6"})).toBe(true);
     await waitForWorkerExit(c.target);

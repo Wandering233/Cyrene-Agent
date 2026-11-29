@@ -8,8 +8,15 @@
  * Wayland's `WL_SHM_FORMAT_ARGB8888` expects on little-endian machines).
  */
 
-export const PROTOCOL_VERSION = 1;
-export const OVERLAY_HOST_VERSION = "0.1.5";
+export const PROTOCOL_VERSION = 2;
+export const OVERLAY_HOST_VERSION = "0.2.0";
+
+export interface Rectangle {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export interface InitMessage {
   type: "init";
@@ -22,6 +29,8 @@ export interface InitMessage {
   output?: string;
   namespace?: string;
   layer?: "top" | "overlay" | "bottom";
+  /** Request the protocol-v2 SCM_RIGHTS DMA-BUF path. */
+  dmabuf?: boolean;
 }
 
 export interface ResizeMessage {
@@ -82,6 +91,26 @@ export interface FrameHeader {
   stride: number;
 }
 
+export interface DmabufPlane {
+  offset: number;
+  stride: number;
+  size: number;
+}
+
+/** One frame header carried by a single SOCK_SEQPACKET message. */
+export interface DmabufFrameHeader {
+  type: "frame_dmabuf";
+  seq: number;
+  width: number;
+  height: number;
+  pixelFormat: "argb8888";
+  modifier: string;
+  planes: [DmabufPlane];
+  timestampUs: number;
+  dirtyRect: Rectangle;
+  captureUpdateRect?: Rectangle;
+}
+
 export interface ReadyEvent {
   type: "ready";
   protocol: number;
@@ -90,6 +119,8 @@ export interface ReadyEvent {
   height: number;
   output: string | null;
   scale: number;
+  /** True when requested DMA-BUF import and compositor feedback are available. */
+  dmabuf: boolean;
 }
 
 export type PointerEventName =
@@ -131,6 +162,27 @@ export interface PositionEvent {
   scale?: number;
 }
 
+export type DmabufRejectReason =
+  | "dmabuf_unavailable"
+  | "surface_hidden"
+  | "surface_not_configured"
+  | "surface_replaced"
+  | "size_mismatch"
+  | "invalid_modifier"
+  | "unsupported_modifier"
+  | "invalid_plane"
+  | "map_failed"
+  | "params_failed"
+  | "import_failed"
+  | "stale"
+  | "channel_failed"
+  | "local_incompatible"
+  | "feedback_timeout"
+  | "ack_timeout"
+  | "renderer_failed"
+  | "acquire_sync_unavailable"
+  | "acquire_sync_timeout";
+
 export interface ErrorEvent {
   type: "error";
   code: string;
@@ -144,7 +196,13 @@ export interface LogEvent {
 
 export type HostEvent =
   | ReadyEvent
-  | { type: "frame_ack"; seq: number }
+  | {
+      type: "frame_ack";
+      seq: number;
+      mode: "shm" | "dmabuf";
+      accepted: boolean;
+      reason?: DmabufRejectReason;
+    }
   | PointerEvent
   | DragEvent
   | PositionEvent
@@ -162,6 +220,10 @@ export function encodeFrameHeader(
   stride: number,
 ): Buffer {
   const header: FrameHeader = { type: "frame", seq, width, height, stride };
+  return Buffer.from(`${JSON.stringify(header)}\n`, "utf8");
+}
+
+export function encodeDmabufFrameHeader(header: DmabufFrameHeader): Buffer {
   return Buffer.from(`${JSON.stringify(header)}\n`, "utf8");
 }
 

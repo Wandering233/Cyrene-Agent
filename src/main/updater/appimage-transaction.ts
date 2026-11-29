@@ -237,14 +237,16 @@ export async function confirmAppImageHealth(input: { target: string; currentVers
   if (await hashFile(input.target) !== state.newSha512) throw new Error("APPIMAGE_UPDATE_HEALTH_CHECKSUM_MISMATCH");
   const directory = path.join(input.resourcesPath, "bin");
   const records = (await readFile(path.join(directory, "SHA256SUMS"), "utf8")).trim().split("\n");
-  for (const name of ["cyrene-overlay-host", "cyrene-overlay-fullscreen"]) {
+  for (const name of ["cyrene-overlay-host", "cyrene-overlay-fullscreen", "cyrene-fd-bridge.node"]) {
     const matches = records.filter((line) => line.endsWith(`  ${name}`));
     if (matches.length !== 1 || !/^[a-f0-9]{64}  /.test(matches[0])) throw new Error("APPIMAGE_UPDATE_HOST_MANIFEST_INVALID");
     // SquashFS resources in an AppImage are commonly root-owned and read-only.
     const binary = path.join(directory, name); await ownedFile(binary, true);
     if (await hashFile(binary, "sha256") !== matches[0].slice(0, 64)) throw new Error("APPIMAGE_UPDATE_HOST_CHECKSUM_MISMATCH");
-    const result = await exec(binary, ["--version"], { encoding: "utf8", timeout: 3000 });
-    if (result.stdout.trim() !== `${name} ${input.hostVersion}`) throw new Error("APPIMAGE_UPDATE_HOST_VERSION_MISMATCH");
+    if (!name.endsWith(".node")) {
+      const result = await exec(binary, ["--version"], { encoding: "utf8", timeout: 3000 });
+      if (result.stdout.trim() !== `${name} ${input.hostVersion}`) throw new Error("APPIMAGE_UPDATE_HOST_VERSION_MISMATCH");
+    }
   }
   await atomicJson(path.join(appImageUpdateDirectory(input.target), `health-${state.token}.json`),
     { token: state.token, version: input.currentVersion, hostVersion: input.hostVersion });

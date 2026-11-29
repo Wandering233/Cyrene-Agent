@@ -1,17 +1,19 @@
 # OVL-14：Linux shared texture / DMA-BUF 可行性研究
 
-更新于 **2026-11-29**。本文只评估 OVL-14 的实现条件和风险，不把实验性探针写成已经完成的零拷贝功能。
+更新于 **2026-11-29**。本文记录 OVL-14 的研究结论，以及随后落地的 feature-gated 原型和验收证据。
+
+> **实施状态（2026-11-29）**：协议 v2、`SOCK_SEQPACKET + SCM_RIGHTS` 通道、`zwp_linux_dmabuf_v1` 导入、`wl_buffer.release` 驱动的 texture ack、hide/show 重显和 bitmap fallback 已接入。当前环境真实 Electron E2E 已通过可见像素、compositor import、release ack 与约 0.3–0.4 秒重显；原型仍只对 Hyprland + AMD/Mesa + linear modifier 宣告可用，生产默认保持关闭。
 
 ## 结论
 
-当前链路值得继续做，但还不能直接把 `offscreen.useSharedTexture` 切为生产默认值。
+当前链路已经形成可运行原型，但仍不能直接把 `offscreen.useSharedTexture` 切为生产默认值。
 
 - Electron 44.7.2 在当前 **Arch Linux / Hyprland 0.57.2 / AMD HawkPoint / Mesa 26.3.1 / x64** 环境能交付真实 DMA-BUF：首帧为单 plane、BGRA、`DRM_FORMAT_MOD_LINEAR`，CPU 映射可读到透明角和红色内容，Hyprland 对同一组 fd、stride、offset、modifier 返回 `created`。
-- Linux `paint` 事件没有公开 acquire fence。`textureInfo` 只有 size、rect、时间戳、plane 和 modifier；`SharedTextureSyncToken` 属于 Electron `sharedTexture.import/send` API，不能交给独立 Rust Wayland 宿主使用。
+- Electron `paint` 事件没有公开 acquire fence，`SharedTextureSyncToken` 也不能交给独立 Rust 宿主。原型改为对 plane fd 调用 `DMA_BUF_IOCTL_EXPORT_SYNC_FILE(READ)`，用返回的 sync_file 和 `poll` 等待生产写入；ioctl 不受支持或 2 秒超时会安全回退 bitmap。
 - `texture.release()` 是归还 Chromium 帧池，不等于“已经发送”。直接 attach DMA-BUF 时必须等宿主收到该 `wl_buffer` 的 `release` 事件后再通知主进程释放；同时不能串行等待当前帧 release，因为 Wayland 通常在下一帧替换或 surface 隐藏时才释放上一帧，需要 2～4 个有界 in-flight buffer。
 - Electron API 仍是实验性接口。NVIDIA 私有驱动上可能出现 `texture: null`，部分 Linux/ANGLE Vulkan 组合存在零内容或 GPU process `CHECK` 崩溃；生产实现必须有逐帧 CPU fallback。
 - DMA-BUF 省掉了主进程 bitmap 拷贝和 socket 像素流量，但现有透明命中区域依赖逐像素 alpha。直接路径要么继续读取 dirty rect 来更新输入区域，要么由 renderer 另发 alpha 形状；这一点必须先验收，不能以整块矩形替代现有穿透契约。
-- 推荐做一个 Linux、AMD/Mesa、feature-gated 的端到端原型：独立 `SOCK_SEQPACKET` fd 通道 + `zwp_linux_dmabuf_v1` + `wl_buffer.release` 驱动的 ack。原型稳定后再决定是否进入正式实现。OVL-14 当前状态仍为未完成。
+- 已落地 Linux、AMD/Mesa、feature-gated 的端到端原型：控制与 DMA-BUF 帧共用有序 `SOCK_SEQPACKET` 通道，再接 `zwp_linux_dmabuf_v1` 和 `wl_buffer.release` ack。宿主在 configure 前暂存最新帧，并用跨 bitmap/DMA-BUF 的 seq 高水位拒绝旧 import；两条输入路径共用控制边界校验。终止性失败切回 bitmap 前会在普通帧流重放当前 init/层/光标/交互/可见性快照。输出切换会立即丢弃旧 surface feedback 并等待新 proxy 反馈。当前状态为部分完成，生产默认仍关闭，压力与其他驱动矩阵通过后再扩大范围。
 
 ## 核对范围
 
@@ -82,7 +84,7 @@ supportsZeroCopyWebGpuImport=false
 
 ## 本地验证
 
-以下数值来自 2026-11-29 的临时 Electron/Wayland 探针；仓库尚未保留可复现脚本，因此只作为接口可行性证据，不作为后续回归门槛。进入原型实施时，应先把同等的 handle、内容、import 与 attach/release 检查固化为 `scripts/verify` 下可重复运行的测试。
+以下最初数值来自 2026-11-29 的临时 Electron/Wayland 探针。同等检查现已固化到 `scripts/verify/fd-bridge.mjs` 与 `scripts/verify/linux-dmabuf-overlay.mjs`，覆盖无 fd 控制消息与带 fd 帧的有序传输、真实可见像素、`zwp_linux_buffer_params_v1.created`、`wl_buffer.release` ack、重显和清理。
 
 ### Wayland 格式与导入
 
@@ -164,15 +166,15 @@ Unix stream 上的普通 `write()` 不能携带任意文件描述符。Node `net
 
 可选实现：
 
-- **自建最小 N-API 模块（推荐）**：创建 socketpair，把子端 fd 作为 `spawn` 的额外 stdio 文件（例如 fd 3）交给宿主，父端提供非阻塞 `sendFrame(header, fds)`。模块只使用 N-API 和 POSIX socket，不链接 Chromium。
+- **已采用最小 N-API 模块**：创建 socketpair，把子端 fd 作为 `spawn` 的额外 stdio 文件（fd 3）交给宿主，父端用非阻塞 `sendFd(header[, fd])` 发送控制或帧。模块只使用 N-API 和 POSIX socket，不链接 Chromium。
 - FFI 依赖方案：也能调用 `socketpair/sendmsg/close`，但会引入额外原生二进制、许可证和打包校验；除非项目已有成熟 FFI 基础设施，否则不优先。
 - 独立 fd broker 进程：仍需解决 Node 如何把新 fd 动态交给 broker，没有减少复杂度。
 
 当前 `spawn` 已经为两个宿主建立独立 Unix socket；新增 fd 通道不会扩大权限。fd 消息接收端必须使用 `MSG_CMSG_CLOEXEC`，限制 plane 数为 1（BGRA 路径）或最多 4，拒绝 `MSG_CTRUNC` 和多余 fd，并在全部错误分支关闭收到的 fd。
 
-## 建议的协议与生命周期
+## 协议与生命周期
 
-建议把协议升级到 v2。控制与宿主事件继续走现有 JSON 行；像素帧分两种互斥模式：
+协议已升级到 v2。宿主事件继续走原有 Unix socket；像素帧分两种互斥模式：
 
 - `frame`：legacy shm bitmap，保留 CPU fallback；
 - `frame_dmabuf`：fd 通道发送，正文至少包含：
@@ -192,20 +194,20 @@ interface DmabufFrame {
 }
 ```
 
-一条 fd 消息对应一个 plane。先发送 fd 消息，再在宿主通过 v2 ready handshake 后允许接收；旧宿主仍由现有版本检查拒绝，不能静默降级到未知语义。
+一条帧消息对应一个 plane。v2 握手完成后，表面控制与帧都通过同一条有序通道发送；控制消息不带 fd，帧消息恰好带一个 fd。旧宿主仍由现有版本检查拒绝，不能静默降级到未知语义。
 
 推荐状态机：
 
 1. `paint` 收到 `event.texture`，校验尺寸、格式、plane 和 fd 数；若 in-flight 已达上限，直接丢弃并 release 新帧。
 2. 主进程把 `texture` 保存在 `seq -> texture`，通过 fd 通道发送 header 和 fd。
 3. 宿主按 `zwp_linux_dmabuf_v1` feedback 检查 `ARGB8888 + modifier`，创建 `wl_buffer`。
-4. 等 layer surface 已 configure 且可见后 attach、damage、commit；不要等待上一帧 ack 后才允许下一次 commit。
-5. 当后续 buffer 替换旧 buffer，或隐藏/输出切换释放旧 buffer 时，宿主按原 `seq` 异步发送 `frame_ack { seq, mode: "dmabuf" }`。
+4. 等 layer surface 已 configure 且可见后 attach、damage、commit；不要等待上一帧 ack 后才允许下一次 commit。configure 前只保留最新帧，全局 seq 高水位阻止较旧的异步 import 覆盖新帧。控制消息在 fd reader 内先经过与 bitmap 流相同的 `ControlState` 校验。
+5. 当后续 buffer 替换旧 buffer，或隐藏/输出切换释放旧 buffer 时，宿主按原 `seq` 异步发送 `frame_ack { seq, mode: "dmabuf", accepted, reason? }`。
 6. 主进程按 `seq` 找到 `texture` 并调用一次 `texture.release()`，删除映射。
 
 `wl_buffer.release` 之前不能 ack，不能销毁宿主侧 buffer，也不能让 Electron 回收帧池槽位。最新可见 buffer 的 release 可能一直不出现，因此不能把它当作超时错误；应保留这一槽位，直到被替换、surface 销毁或宿主连接关闭。当前 CPU 路径“commit 后立即 ack”的语义不能直接复用于 DMA-BUF。
 
-需要同时处理静态页面：没有新 paint 时不会产生新 texture。隐藏后重显若旧 buffer 已 release，主进程应调用 `webContents.invalidate()` 强制新一帧，不能依赖旧的 CPU `latest` 缓存。
+需要同时处理静态页面：没有新 paint 时不会产生新 texture。隐藏后重显若旧 buffer 已 release，主进程应调用 `webContents.invalidate()` 强制新一帧，不能依赖旧的 CPU `latest` 缓存。终止性失败关闭 DMA-BUF 时，先向普通流重放最新 init/layer/cursor/interactive/visibility，再发送 bitmap，保证正常 stream 的 decoder 和宿主表面状态已同步；连续 8 次 `EAGAIN/ENOBUFS`、或 4 个 in-flight 槽位连续 3 秒没有 ack，会触发该回退；成功发送或 accepted ack 会把连续背压计数归零。
 
 ## 透明输入区域
 
@@ -224,7 +226,7 @@ interface DmabufFrame {
 分三层落地：
 
 1. **隐式同步原型**：按 Wayland `linux-dmabuf-v1` 默认语义 attach，并用 `wl_buffer.release` 管控回收。先在 AMD/Mesa 上做持续动画压力测试。
-2. **显式 fence 观测**：主进程或宿主在 fd 到达时尝试 `DMA_BUF_IOCTL_EXPORT_SYNC_FILE(DMA_BUF_SYNC_READ)`；记录 fence 是否 pending。若存在 pending fence，宿主可先 poll，再 attach/commit。
+2. **已实现 acquire fence**：宿主在 fd 到达后导出 `DMA_BUF_SYNC_READ` sync_file，并在 CPU 映射和 attach 前 `poll`；fence 不可导出或超时会拒绝该帧并回退 bitmap。
 3. **显式 Wayland 同步（仅在压力测试证明需要时）**：接入 `wp_linux_drm_syncobj_v1`，为 `wl_surface` 设置 acquire 和 release point。若无法可靠取得与 Electron 输出帧一一对应的 timeline point，则退到 GPU-copy 中间 buffer，而不是关闭校验。
 
 不要直接把 Chromium gpu process 的 sync token 字符串转给 Rust。它只对 Chromium GPU shared-image 系统有意义。也不要假设 `wl_buffer.release` 能替代 producer fence：前者表示合成器用完，后者表示 producer 写完。
@@ -250,7 +252,7 @@ interface DmabufFrame {
 | 首帧/透明度 | dmabuf 内容非零；透明角落为 `(0,0,0,0)`；颜色和 CPU bitmap 基线一致 |
 | 持续动画 | 60s 无黑帧、撕裂、顺序错乱；GPU/宿主崩溃计数为零 |
 | 帧池压力 | 保留/延迟释放不耗尽 Chromium pool；ack 后 fd 和 texture 映射清零 |
-| 隐藏/重显 | `release` 后才回收；重显强制产生新帧，不显示旧内容 |
+| 隐藏/重显 | `release` 后才回收；活动 renderer 强制产生新帧，不显示旧内容 |
 | resize/zoom/scale | 1x、1.25x、1.5x、2x 尺寸和输入坐标一致，configure 前不 attach |
 | 输出切换 | 旧输出 buffer 最终 release，新 surface configure 后首帧正确 |
 | 透明命中 | 透明区穿透、模型区点击/拖拽/双击/滚轮/触控契约与 CPU 路径一致 |
@@ -268,14 +270,14 @@ interface DmabufFrame {
 
 ## 实施拆分
 
-1. 增加不从 renderer 暴露的原生 fd 通道，先只做离线探针，验证 `SOCK_SEQPACKET + SCM_RIGHTS` 和显式 close。
-2. pet overlay 增加 feature flag，开启 shared texture；保留当前 bitmap 路径和自动 fallback。
-3. 宿主接入 `DmabufState`/`zwp_linux_buffer_params_v1`，先只显示首帧并验证 `wl_buffer.release`。
-4. 接入完整帧状态机、resize、hide/show 和输出切换。
-5. 用 dirty-rect alpha mask 保持输入区域，再比较 renderer alpha metadata 是否更省。
-6. 通过 AMD/Mesa 压力验收后再决定是否引入 DRM syncobj；在此之前不做“全驱动零拷贝”声明。
+1. 已完成：增加不从 renderer 暴露的原生 fd 通道，验证 `SOCK_SEQPACKET + SCM_RIGHTS` 和显式 close。
+2. 已完成：pet overlay 增加 feature flag，开启 shared texture；保留 bitmap 路径，并在 Electron 同时提供 `NativeImage` 时自动回退。
+3. 已完成：宿主接入 `DmabufState`/`zwp_linux_buffer_params_v1` 并验证 `wl_buffer.release`。
+4. 已完成：接入有序控制/帧通道、全局 seq、resize、hide/show 和输出切换。
+5. 待完成：用 dirty-rect alpha mask 保持透明输入区域，再比较 renderer alpha metadata 是否更省。
+6. 待完成：通过 AMD/Mesa 压力验收后再决定是否引入 DRM syncobj；在此之前不做“全驱动零拷贝”声明。
 
-新增原生模块、fd 通道和打包文件必须补 CI 构建、摘要校验与 `--version`/握手测试。仅新增 Rust host 依赖不够，因为最关键的 `SCM_RIGHTS` 发送端位于 Electron 主进程。
+新增原生模块、fd 通道和打包文件已补 CI 构建、摘要校验与 `--version`/握手测试。仅新增 Rust host 依赖不够，因为最关键的 `SCM_RIGHTS` 发送端位于 Electron 主进程。
 
 ## 参考资料
 

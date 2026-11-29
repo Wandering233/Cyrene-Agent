@@ -22,9 +22,9 @@ beforeEach(async () => {
   const image = Buffer.from("test AppImage bytes");
   await writeFile(path.join(root, "Cyrene-1.3.7.AppImage"), image, { mode: 0o755 });
   const sums = [];
-  for (const name of ["cyrene-overlay-host", "cyrene-overlay-fullscreen"]) {
+  for (const name of ["cyrene-overlay-host", "cyrene-overlay-fullscreen", "cyrene-fd-bridge.node"]) {
     const bytes = Buffer.from(name);
-    await writeFile(path.join(binDir, name), bytes, { mode: 0o755 });
+    await writeFile(path.join(binDir, name), bytes, { mode: name.endsWith(".node") ? 0o644 : 0o755 });
     await writeFile(path.join(staged, name), bytes);
     sums.push(`${sha(bytes, "sha256")}  ${name}`);
   }
@@ -79,9 +79,9 @@ test("拒绝缺少或重复宿主摘要", async () => {
   await writeFile(path.join(binDir, "SHA256SUMS"), `${line}\n${line}\n`);
   assert.ok((await verify()).errors.some((e) => e.includes("duplicate")));
 });
-test("拒绝与当前 staging 不同的包内宿主", async () => {
+test("拒绝与当前 staging 不同的包内原生资源", async () => {
   await writeFile(path.join(staged, "cyrene-overlay-host"), "new host");
-  assert.ok((await verify()).errors.some((e) => e.includes("staged host mismatch")));
+  assert.ok((await verify()).errors.some((e) => e.includes("staged native artifact mismatch")));
 });
 test("拒绝仍指向上游的更新配置", async () => {
   await writeFile(path.join(root, "linux-unpacked/resources/app-update.yml"), stringify({ ...publish, owner: "Playa-Cyrene" }));

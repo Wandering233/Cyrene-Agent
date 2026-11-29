@@ -33,6 +33,7 @@ function createFakeWindow() {
   let visible = false;
   let destroyed = false;
   return {
+    webContents: { send: vi.fn(), capturePage: vi.fn() },
     on: vi.fn((event: string, listener: (...args: any[]) => void) => {
       listeners.set(event, [...(listeners.get(event) ?? []), listener]);
     }),
@@ -56,6 +57,7 @@ function createFakeWindow() {
 
 import { createWindowManager } from "./window-manager";
 import { createOnboardingBrowserWindow } from "./create-aux-windows";
+import { registerPetOverlay } from "../pet-overlay/registry";
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
@@ -91,6 +93,27 @@ describe("pet window resource release", () => {
     manager.showPetWindow();
     expect(mocks.createdWindows).toHaveLength(2);
     expect(mocks.createdWindows[1].setAlwaysOnTop).toHaveBeenCalledWith(true, "screen-saver");
+  });
+
+  it("routes main-process messages through the overlay active renderer", () => {
+    const manager = createWindowManager({
+      getCurrentAppIconPath: () => "icon",
+      isDev: false,
+      loadPetWindowSettingsSlice: () => ({ disclaimerAcceptedVersion: CURRENT_DISCLAIMER_VERSION }),
+      persistPetWindowPosition: vi.fn(),
+    });
+    const window = manager.createPetWindow();
+    const overlay = {
+      send: vi.fn(),
+      show: vi.fn(), hide: vi.fn(), isVisible: () => true,
+      setAlwaysOnTop: vi.fn(), setInteractive: vi.fn(), setZoom: vi.fn(),
+      getPosition: () => ({ x: 0, y: 0 }), getOutput: () => undefined,
+      capturePage: vi.fn(),
+    };
+    registerPetOverlay(window as never, overlay as never);
+    manager.sendToPetWindow("voice-state", { mouth: 1 });
+    expect(overlay.send).toHaveBeenCalledWith("voice-state", { mouth: 1 });
+    expect(window.webContents.send).not.toHaveBeenCalled();
   });
 
   it("cancels delayed destruction when shown again before the timeout", () => {

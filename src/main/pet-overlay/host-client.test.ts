@@ -6,7 +6,7 @@ import { PetOverlayHostClient } from "./host-client";
 
 const tempDirs: string[] = [];
 
-function makeFakeHost(readyOverrides: { protocol?: number; version?: string } = { protocol: 1, version: "0.1.5" }): string {
+function makeFakeHost(readyOverrides: { protocol?: number; version?: string; dmabuf?: boolean } = { protocol: 2, version: "0.2.0", dmabuf: false }): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-host-client-test-"));
   tempDirs.push(dir);
   const script = path.join(dir, "fake-host.mjs");
@@ -66,7 +66,7 @@ describe("PetOverlayHostClient", () => {
     await client.start(3000);
     expect(fs.statSync(client.socketFilePath).mode & 0o777).toBe(0o600);
     client.sendControl({
-      type: "init", protocol: 1, width: 400, height: 500, x: 10, y: 20, scale: 1,
+      type: "init", protocol: 2, width: 400, height: 500, x: 10, y: 20, scale: 1,
     });
     await vi.waitFor(() => {
       expect(events.some((event) => (event as { type?: string }).type === "pointer")).toBe(true);
@@ -74,6 +74,22 @@ describe("PetOverlayHostClient", () => {
     client.stop();
     expect(failures).toHaveLength(0);
     expect(fs.existsSync(client.socketFilePath)).toBe(false);
+  });
+});
+
+describe("PetOverlayHostClient DMA-BUF fallback", () => {
+  it("starts the bitmap host when the optional fd bridge cannot load", async () => {
+    const logs: string[] = [];
+    const client = new PetOverlayHostClient(
+      makeFakeHost(),
+      { onEvent: () => {}, onFailure: () => {}, onLog: (message) => logs.push(message) },
+      [],
+      "/definitely/missing/cyrene-fd-bridge.node",
+    );
+
+    await expect(client.start(3000)).resolves.toBeUndefined();
+    expect(logs.some((message) => message.includes("using bitmap fallback"))).toBe(true);
+    client.stop();
   });
 });
 
@@ -89,9 +105,9 @@ describe("PetOverlayHostClient multi-instance", () => {
 
 describe("PetOverlayHostClient failure paths", () => {
   it.each([
-    [{ version: "0.1.4", protocol: 1 }, /HOST_VERSION_MISMATCH/],
-    [{ version: "0.1.5", protocol: 2 }, /PROTOCOL_MISMATCH/],
-    [{ protocol: 1 }, /HOST_VERSION_MISMATCH/],
+    [{ version: "0.1.5", protocol: 2 }, /HOST_VERSION_MISMATCH/],
+    [{ version: "0.2.0", protocol: 1 }, /PROTOCOL_MISMATCH/],
+    [{ protocol: 2 }, /HOST_VERSION_MISMATCH/],
   ])("rejects invalid ready handshake %#", async (ready, expected) => {
     const failures: Error[] = [];
     const client = new PetOverlayHostClient(makeFakeHost(ready), {

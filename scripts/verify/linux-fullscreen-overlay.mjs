@@ -117,7 +117,7 @@ try {
   host.stderr.on("data", (bytes) => { hostLog += bytes; });
   await wait(() => socket, "socket connection");
 
-  send({ type: "init", protocol: 1, width: 80, height: 100, x: 500, y: 300, scale: 1, output: output.name });
+  send({ type: "init", protocol: 2, width: 80, height: 100, x: 500, y: 300, scale: 1, output: output.name });
   send({ type: "show" });
   const client = await wait(async () => (await clients()).find((item) => item.pid === host.pid && item.size?.[0] === screenWidth && item.size?.[1] === screenHeight && item.fullscreen === 2), "fullscreen client");
 
@@ -157,7 +157,7 @@ try {
 
   await ctl("dispatch", `hl.dsp.window.fullscreen({window="address:${client.address}",mode="fullscreen",action="unset"})`);
   await wait(async () => (await clients()).find((item) => item.pid === host.pid && item.fullscreen !== 2), "fullscreen exit");
-  send({ type: "init", protocol: 1, width: 60, height: 70, x: 600, y: 400, scale: 1, output: output.name });
+  send({ type: "init", protocol: 2, width: 60, height: 70, x: 600, y: 400, scale: 1, output: output.name });
   send({ type: "show" });
   await wait(async () => (await clients()).find((item) => item.pid === host.pid && item.size?.[0] === screenWidth && item.size?.[1] === screenHeight && item.fullscreen === 2), "fullscreen re-entry");
   await waitForColor("reconfigured", 600, 400, 60, 70, secondColor.rgb);
