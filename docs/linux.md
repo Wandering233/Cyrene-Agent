@@ -8,7 +8,7 @@
 
 86 项中 **72 项完成、6 项部分完成、3 项未完成、5 项不适用**。通过范围见各条记录。完整 Caelestia 的热插拔、真实输入设备和最终包交互仍待验证。原测试期间确认 **26 次 Quickshell SIGSEGV**，后续隔离调查另复现 7 次。
 
-本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。这不能替代界面正常和输入可用的验证。当前收尾检查没有活动的 Quickshell 进程，因此 `--quickshell-only` 会明确失败而不把空集合当作稳定；当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1，没有 Cyrene overlay；PATH 缺少 socat。
+本次读取到 Quickshell 0.3.2（AUR `quickshell-git`，revision `4f508be500dea6e5732cc3d50382a0048b17e7b1`）、Qt 6.12.0。13:59—14:03 的复核中，Caelestia 实例存活，35 个相关子进程为僵尸状态；03:20 至文档合并时未查到新增 Quickshell core。随后根因追查在隔离会话新增 7 次复现，主桌面的 Caelestia 实例保持原 PID；见“隔离复现与项目修复”。当前 Caelestia 的进程名是 `qs`（`qs -c caelestia -n -d`），不是 `quickshell`；生命周期探针现同时识别 `qs/quickshell` 和对应 core 名，使用 live Caelestia 的 5 次 hide/show 回归通过，未新增 core。当前单输出为 HDMI-A-1，2238×1492@120Hz、scale=1；PATH 缺少 socat。
 
 ## 安装、开发与打包
 
@@ -146,8 +146,9 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 | Portal 截图 | `Screenshot` 交互请求经真实区域拖拽返回 response 0；输出 701×501 PNG，351,201 像素中 348,801 非黑 |
 | Toast | 历史右下角 440×100、点击激活；独立提醒窗口 Tab/Enter/Space/Escape 通过 |
 | 沙箱网络 | SRT + bubblewrap 真实 HTTPS：allowlist 内域名经父代理和 DNS 成功，改白名单后请求在父代理前被拒绝 |
-| 自启动/启动 | 较早 AppImage/目录版和 XDG autostart 有实测；当前最终包完成构建和摘要校验，启动/交互待复测 |
+| 自启动/启动 | 较早 AppImage/目录版和 XDG autostart 有实测；提交 `52cf9b65` 的预览 AppImage 已通过 systemd 用户服务在当前 Hyprland 原生 Wayland 启动，控制接口与提醒/桌宠菜单/Toast/桌宠开关均成功 |
 | 最新本地包 | 2026-11-18：AppImage 1083285644 字节、tar.gz 1091697430 字节；宿主 0.1.5；app.asar/两宿主/worker 实际归档摘要与最终构建/staging/源码一致，sha512/更新源通过；包内窗口最大化/透明/焦点回归通过 |
+| 本轮预览包 | 2026-11-29：AppImage 809,533,388 字节、tar.gz 788,824,259 字节；`latest-linux.yml` 版本/路径/大小/SHA-512 与下载产物一致；临时 HOME/userData 启动后聊天、提醒中心、桌宠菜单窗口为原生 Wayland，两宿主存活，无新增 cyrene/QS core |
 | 性能 | 历史 60s 主进程 RSS -7.0%、CPU 6.7%、fd 157→156；4K@120Hz 输出、600×750 layer 10s 发送 551 帧 |
 
 2026-11-29 的主机 `OVL-02` 验收在 2238×1492 fullscreen 上发送了 80×100 测试帧：首帧、移动到 600×400、隐藏/重显、改为 60×70、退出再进入 fullscreen 后，截图像素均符合预期。Wayland trace 显示父池为一张 13,356,416 B 的透明 buffer，宠物池为 64 KB，局部扩容后为 33,664 B；未出现 SHM 池意外翻倍。真实 UInput 点击同时证明 Hyprland 的强制 xdg fullscreen 会捕获透明区点击，切回 legacy 全屏路径也有相同行为，因此该限制不被计作局部 buffer 回归，也不宣称强制 fullscreen 路径具备点击穿透。
@@ -390,7 +391,7 @@ hyprctl -j layers
 | OVL-04 | ✅ | HiDPI buffer scale | 真实 HEADLESS output scale=2 实机：layer 400x500、buffer 800x1000；强制 2x 穿透/点击也验证 | 已验 | P0 |
 | OVL-05 | ✅ | 分数缩放 1.25 | 真实 HEADLESS scale=1.25：layer 400×500、buffer 800×1000（ceil→2x 超采样），逻辑坐标正确 | 1.25 已验；1.5 未单独实测 | P0 |
 | OVL-06 | ✅ | 按 `init.output` 选择输出 | 主进程全局/局部转换，宿主先选输出再约束；x=2238 输出局部 x=262 实测全局 x=2500；左右副屏恢复单测通过 | 已验；更复杂布局另行回归 | P0 |
-| OVL-07 | 🟡 | 热插拔与位置恢复 | 已隔离复现外部 Caelestia/QS 崩溃；项目 0.1.3 configure/缓存帧修复，5 次生命周期回归通过 | 完整 Caelestia 和真实硬件热插拔仍待外部修复/验证 | P0 |
+| OVL-07 | 🟡 | 热插拔与位置恢复 | live `qs -c caelestia` 下 5 次 hide/show、configure 顺序和 proc/core 稳定性通过；项目 0.1.3 configure/缓存帧修复已回归 | 真实硬件热插拔和输出销毁仍待验 | P0 |
 | OVL-08 | ✅ | 跨输出拖拽 | 松手按全局指针迁移 surface；历史 1x→2x→1x 往返通过，后期复测被 QS/锁屏状态阻断 | 保留历史通过；环境恢复后复测当前修复包 | P1 |
 | OVL-09 | ✅ | `petAlwaysOnTop=false` 语义 | TS 协议和 controller 启动/切换/重启统一 bottom；真实宿主/AppImage bottom layer 通过 | 已验 | P1 |
 | OVL-10 | 🟡 | 全屏/锁屏/通知层级 | 主机中央 surface 光标/enter 和 5 次重显通过；旧角落超时已纠正为测试点问题，不能当作锁屏证据 | 全屏游戏/锁屏/通知中心/面板遮挡仍需逐项验证 | P1 |
@@ -497,6 +498,8 @@ CYRENE_SANDBOX_NO_PROXY=localhost,.internal.example.com
 
 2026-11-29，[协议与更新器修复 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46196282791)在提交 `1901dbea` 上通过。`node` 通过 7,163 项测试（37 项跳过）、三项类型检查和 18 项产物回归；`native` 通过 57 项 Rust 测试，构建两份宿主并校验 SHA-256。
 
+同日，[Release Linux 预览运行](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46203534271)在分支提交 `52cf9b65` 上通过；产物校验确认 AppImage 809,533,388 字节及包内宿主摘要，预览 artifact 为 1,596,556,081 字节，未创建 GitHub Release。下载后的 AppImage SHA-512 与 `latest-linux.yml` 完全一致。
+
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
 |---|---|---|---|---|---|
 | QA-01 | ✅ | 宿主集成测试 | 隔离 Hyprland/QS 生命周期回归通过； 假宿主 ready/init/pointer/失败路径 + 真实宿主协议不匹配 e2e + alpha input region 单测；未做假 compositor | 已验（无假 compositor） | P0 |
@@ -504,7 +507,7 @@ CYRENE_SANDBOX_NO_PROXY=localhost,.internal.example.com
 | QA-03 | ✅ | 资源采样 | 历史 60s 主进程 RSS -7.0%、CPU 6.7%、fd 157→156 | 仅短时主进程采样；QS 异常期间数据不能代表正常桌面 | P1 |
 | QA-04 | ✅ | 失败路径 | 新回归会捕获 QS crash/restart 与 Wayland 协议错误； fake host 覆盖：协议错、启动超时、二进制 spawn 失败、ready 前退出；0600/停止/清理 | 已验（Hyprland fake host） | P1 |
 | QA-05 | ✅ | 协议流/边界 | 两宿主共用 Decoder：有界行、分片/合并、截断、frame-before-init、seq 重复/倒序、尺寸/缩放验证、2000 例流 fuzz；真实宿主测试通过 | 当前协议测试已验；长期 fuzz 可增强 | P2 |
-| QA-06 | ✅ | 本地打包产物 | 当前 AppImage/tar.gz 摘要与 fork 更新源通过；较早包有启动/提醒窗口证据 | 当前最终包交互待复测；升级/旧发行版另列 | P1 |
+| QA-06 | ✅ | 本地打包产物 | `52cf9b65` 预览 AppImage/tar.gz 摘要与更新源通过；当前 Hyprland 启动、普通窗口、控制接口和两宿主通过 | 输入/升级/旧发行版另列 | P1 |
 | QA-07 | ✅ | Linux CI | fork 上同一提交的 `node` 和 `native` 均通过 | 包含产物校验测试；发布仍归 UPD-02 | P0 |
 | QA-08 | ✅ | 无障碍/减少动画 | 非聚焦 overlay 保留；托盘/CLI 主动打开提醒中心，真实普通窗口 Tab/Enter/Space/Escape 通过；reduced-motion/高对比保留 | 键盘提醒入口已验；桌宠菜单键盘/IME 另列 OVL-21 | P2 |
 
