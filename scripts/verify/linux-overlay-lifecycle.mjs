@@ -17,7 +17,7 @@ const root = await mkdtemp(path.join(os.tmpdir(), "cyrene-host-"));
 const started = Math.floor(Date.now() / 1000);
 const qsSnapshot = async () => {
   const output = (await exec("ps", ["-u", String(process.getuid()), "-o", "pid=,stat=,comm="])).stdout;
-  return output.split("\n").map(line => line.trim().split(/\s+/)).filter(parts => parts[2] === "quickshell")
+  return output.split("\n").map(line => line.trim().split(/\s+/)).filter(parts => ["qs", "quickshell"].includes(parts[2]))
     .map(([pid, state]) => ({ pid: Number(pid), state }));
 };
 const initialQs = await qsSnapshot();
@@ -220,8 +220,8 @@ try {
   }
   await checkQs();
   try {
-    const result = await exec("coredumpctl", ["--no-pager", "--since", `@${started}`, "list", "quickshell"], { env: { ...env, LC_ALL: "C.UTF-8" }, timeout: 4000 });
-    if (/quickshell/.test(result.stdout)) throw new Error(`New host Quickshell coredump: ${result.stdout}`);
+    const result = await exec("coredumpctl", ["--no-pager", "--since", `@${started}`, "list"], { env: { ...env, LC_ALL: "C.UTF-8" }, timeout: 4000 });
+    if (/(?:^|\s)(?:qs|quickshell)(?:\s|$)/im.test(result.stdout)) throw new Error(`New host Quickshell coredump: ${result.stdout}`);
   } catch (error) { if (!/No coredumps found/.test(error.stderr ?? "")) throw error; }
 } catch (error) {
   console.error(`[overlay-lifecycle] failed: ${error.message}`);

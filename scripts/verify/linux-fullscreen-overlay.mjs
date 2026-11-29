@@ -178,8 +178,8 @@ try {
   assert.equal(countMatches(hostLog, new RegExp(`create_pool\\(wl_shm_pool@\\d+, \\d+, ${resizedPetPoolBytes}\\)`, "g")), 1, "one resized pet pool");
   assert.equal(countMatches(hostLog, /create_buffer\(wl_buffer@\d+, \d+, 60, 70, 240, 0\)/g), 2, "two resized pet buffers");
 
-  const coredump = await exec("coredumpctl", ["--no-pager", "--since", `@${started}`, "list", "quickshell"], { env: { ...env, LC_ALL: "C.UTF-8" } }).catch((error) => error);
-  if (/quickshell/.test(coredump.stdout ?? "")) throw new Error(`new Quickshell coredump: ${coredump.stdout}`);
+  const coredump = await exec("coredumpctl", ["--no-pager", "--since", `@${started}`, "list"], { env: { ...env, LC_ALL: "C.UTF-8" } }).catch((error) => error);
+  if (/(?:^|\s)(?:qs|quickshell)(?:\s|$)/im.test(coredump.stdout ?? "")) throw new Error(`new Quickshell coredump: ${coredump.stdout}`);
   console.log(`[fullscreen-overlay] passed: local buffers, move/hide/show/resize/reconfigure on ${output.name}`);
   succeeded = true;
 } catch (error) {
