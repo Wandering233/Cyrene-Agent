@@ -140,10 +140,10 @@ CYRENE_PET_DMABUF=1 pnpm start
 
 | 检查 | 结果与适用范围 |
 |---|---|
-| 全量 JS/TS | 最近一次本地 7163 通过、37 跳过；650 个文件通过、7 个跳过 |
+| 全量 JS/TS | 当前提交 `d4866b9b` 的 CI 为 7186 项通过、37 跳过；651 个文件通过、7 个跳过 |
 | 产物校验回归 | 18 项通过，含发布 dry-run/tag 安全门、替换/截断、错误元数据、宿主/staging/更新源不符及安装 worker 缺失/旧版 |
 | 类型检查与构建 | main/preload/renderer、Vite/CLI/Rust 及 Linux 打包通过；有既有编译/大包警告 |
-| Rust | layer 27 项、fullscreen 30 项通过，包含严格握手/帧序号、局部位图、池对齐、父/子坐标、旧路径裁剪、主触点/多点/取消边界 |
+| Rust | 当前提交 `d4866b9b` 的 layer 28 项、fullscreen 31 项通过，包含严格握手/帧序号、局部位图、池对齐、父/子坐标、旧路径裁剪、主触点/多点/取消边界 |
 | 桌宠与缩放 | 历史透明区域穿透、点击/拖拽、2x 与 1.25、位置保存通过；1.5 未单独验 |
 | 跨屏 | 历史右侧 1x→2x→1x 输入迁移通过；后期多次失败与 QS/锁屏异常并存，当前包交互需复测 |
 | 普通窗口 | 主机实测位置/模式恢复、项目聊天最大化/还原、音乐透明像素/显式激活/重建，以及提醒 fallback 不抢焦点；左侧 2x 为历史结果，当前单输出跳过 |
@@ -153,8 +153,8 @@ CYRENE_PET_DMABUF=1 pnpm start
 | Toast | 历史右下角 440×100、点击激活；独立提醒窗口 Tab/Enter/Space/Escape 通过 |
 | 沙箱网络 | SRT + bubblewrap 真实 HTTPS：allowlist 内域名经父代理和 DNS 成功，改白名单后请求在父代理前被拒绝 |
 | 自启动/启动 | 较早 AppImage/目录版和 XDG autostart 有实测；提交 `52cf9b65` 的预览 AppImage 已通过 systemd 用户服务在当前 Hyprland 原生 Wayland 启动，控制接口与提醒/桌宠菜单/Toast/桌宠开关均成功 |
-| 最新本地包 | 2026-11-18：AppImage 1083285644 字节、tar.gz 1091697430 字节；宿主 0.1.5；app.asar/两宿主/worker 实际归档摘要与最终构建/staging/源码一致，sha512/更新源通过；包内窗口最大化/透明/焦点回归通过 |
-| 本轮预览包 | 2026-11-29：AppImage 809,533,388 字节、tar.gz 788,824,259 字节；`latest-linux.yml` 版本/路径/大小/SHA-512 与下载产物一致；临时 HOME/userData 启动后聊天、提醒中心、桌宠菜单窗口为原生 Wayland，两宿主存活，无新增 cyrene/QS core |
+| 最终本地包 | 2026-11-29：AppImage 1,486,051,248 字节、tar.gz 1,432,334,420 字节；宿主 0.2.0；AppImage 的版本/路径/大小/SHA-512/更新源通过；tar 完整 gzip 校验通过，`app.asar`、两宿主、fd bridge、worker 和 `SHA256SUMS` 的摘要及权限与最终打包目录一致 |
+| 前序 CI 预览包 | 2026-11-29 提交 `52cf9b65`：AppImage 809,533,388 字节、tar.gz 788,824,259 字节；`latest-linux.yml` 版本/路径/大小/SHA-512 与下载产物一致；临时 HOME/userData 启动后聊天、提醒中心、桌宠菜单窗口为原生 Wayland，两宿主存活，无新增 cyrene/QS core |
 | 性能 | 历史 60s 主进程 RSS -7.0%、CPU 6.7%、fd 157→156；4K@120Hz 输出、600×750 layer 10s 发送 551 帧 |
 
 2026-11-29 的主机 `OVL-02` 验收在 2238×1492 fullscreen 上发送了 80×100 测试帧：首帧、移动到 600×400、隐藏/重显、改为 60×70、退出再进入 fullscreen 后，截图像素均符合预期。Wayland trace 显示父池为一张 13,356,416 B 的透明 buffer，宠物池为 64 KB，局部扩容后为 33,664 B；未出现 SHM 池意外翻倍。真实 UInput 点击同时证明 Hyprland 的强制 xdg fullscreen 会捕获透明区点击，切回 legacy 全屏路径也有相同行为，因此该限制不被计作局部 buffer 回归，也不宣称强制 fullscreen 路径具备点击穿透。
@@ -508,6 +508,8 @@ CYRENE_SANDBOX_NO_PROXY=localhost,.internal.example.com
 
 2026-11-29，[协议与更新器修复 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46196282791)在提交 `1901dbea` 上通过。`node` 通过 7,163 项测试（37 项跳过）、三项类型检查和 18 项产物回归；`native` 通过 57 项 Rust 测试，构建两份宿主并校验 SHA-256。
 
+2026-11-29，[DMA-BUF 原型 CI](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46222285406)在提交 `d4866b9b` 上通过。`node` 校验 fd bridge，通过 7,186 项测试（37 项跳过）、三项类型检查和 18 项产物回归；`native` 通过 31 项 fullscreen 与 28 项 layer 测试，并构建两份宿主和 fd bridge。
+
 同日，[Release Linux 预览运行](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46203534271)在分支提交 `52cf9b65` 上通过；产物校验确认 AppImage 809,533,388 字节及包内宿主摘要，预览 artifact 为 1,596,556,081 字节，未创建 GitHub Release。下载后的 AppImage SHA-512 与 `latest-linux.yml` 完全一致。
 
 | ID | 状态 | 任务 | 实现/证据 | 剩余或验证范围 | 优先级 |
@@ -517,7 +519,7 @@ CYRENE_SANDBOX_NO_PROXY=localhost,.internal.example.com
 | QA-03 | ✅ | 资源采样 | 历史 60s 主进程 RSS -7.0%、CPU 6.7%、fd 157→156 | 仅短时主进程采样；QS 异常期间数据不能代表正常桌面 | P1 |
 | QA-04 | ✅ | 失败路径 | 新回归会捕获 QS crash/restart 与 Wayland 协议错误； fake host 覆盖：协议错、启动超时、二进制 spawn 失败、ready 前退出；0600/停止/清理 | 已验（Hyprland fake host） | P1 |
 | QA-05 | ✅ | 协议流/边界 | 两宿主共用 Decoder：有界行、分片/合并、截断、frame-before-init、seq 重复/倒序、尺寸/缩放验证、2000 例流 fuzz；真实宿主测试通过 | 当前协议测试已验；长期 fuzz 可增强 | P2 |
-| QA-06 | ✅ | 本地打包产物 | `52cf9b65` 预览 AppImage/tar.gz 摘要与更新源通过；当前 Hyprland 启动、普通窗口、控制接口和两宿主通过 | 输入/升级/旧发行版另列 | P1 |
+| QA-06 | ✅ | 本地打包产物 | `d4866b9b` 最终 AppImage/tar.gz 已完成摘要、更新源、gzip 完整性和关键成员/权限比对；当前 Hyprland 启动、普通窗口、控制接口、两宿主和 fd bridge 通过 | 输入/升级/旧发行版另列 | P1 |
 | QA-07 | ✅ | Linux CI | fork 上同一提交的 `node` 和 `native` 均通过 | 包含产物校验测试；发布仍归 UPD-02 | P0 |
 | QA-08 | ✅ | 无障碍/减少动画 | 非聚焦 overlay 保留；托盘/CLI 主动打开提醒中心，真实普通窗口 Tab/Enter/Space/Escape 通过；reduced-motion/高对比保留 | 键盘提醒入口已验；桌宠菜单键盘/IME 另列 OVL-21 | P2 |
 
