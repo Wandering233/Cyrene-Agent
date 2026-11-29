@@ -216,6 +216,8 @@ Linux AppImage 使用项目更新事务；Windows/macOS 保留原安装路径。
 
 Python 3.11+ 为更新 worker 的依赖，缺失、目录不可写、摘要/版本校验失败时安装准备报错，当前文件保留。工作目录必须属于当前用户且为 0700，目标、缓存和日志拒绝符号链接；flock 防止并发安装。安装 worker 纳入 Linux 包和产物源码摘要校验。
 
+若系统启用 AppImageLauncher，候选包首次启动可能被桌面集成层从固定路径移动到 `~/Applications`，使事务目录与健康确认失去目标。worker 启动新版和回滚版时显式设置 `APPIMAGELAUNCHER_DISABLE=1`，只跳过桌面集成，仍保留 AppImage 自身运行和 FUSE 路径。
+
 ```bash
 pnpm exec vitest run src/main/updater/appimage-transaction.test.ts
 pnpm run build:main
@@ -232,6 +234,8 @@ pnpm run verify:linux-window-behavior
 
 - 升级：应用检查、下载并安装 1.3.8。重启保留自定义文件名和 `--autostart`；应用校验两个宿主后写入健康标记。`result.json` 为 `healthy`，当前包与 1.3.8、`previous.AppImage` 与 1.3.7 的 SHA-512 分别一致。再次启动 1.3.8，能读回旧版保存的界面设置与测试会话。
 - 回滚：在另一份临时用户目录中，在健康确认前停止更新 worker 启动的候选包进程组。`result.json` 为 `rolled_back`；固定路径恢复 1.3.7，SHA-512 与旧包一致。旧版自动重新挂载并启动，再次打开仍能读回测试设置和会话。
+
+2026-11-29 又用 CI 预览包 `52cf9b65`（1.3.7）和同源码本地候选 1.3.8 完成当前代码端到端复验。首次运行复现了 AppImageLauncher 移动候选包并使健康确认超时的问题；worker 修复后在临时 `~/Applications` 固定路径升级，`state.json` 为 `healthy`、宿主验证版本为 0.1.5。journal 和真实进程都保留了 `--user-data-dir`、`--password-store=basic`、`--ozone-platform=wayland`、`--no-sandbox` 与 `--autostart`，基础启动才需要的 `--remote-debugging-port` 没有传入新版。`previous.AppImage`、当前 AppImage 的 SHA-512 分别与 1.3.7、1.3.8 记录一致，设置、会话数据库和 skills 仍从同一 userData 读取；进程退出无新增 cyrene/QS core。
 
 这次验证覆盖同一份应用代码的整包替换和数据读回。之后又用本地 tag `v1.3.7`（`cac89b41`）源码构建旧版并写入隔离用户目录，再由提交 `75be55e3` 的当前分支启动。旧版保存的会话 ID/标题、`uiThemeRadius`、`petZoom`、`language` 和免责声明版本均被读回；当前版本补齐 `screenshotHotkeyEnabled` 默认值，随后保存 `petZoom=1.25` 也未覆盖旧字段。关闭应用后 `PRAGMA integrity_check` 为 `ok`，数据库中仍有 1 个同名会话。两版会话数据库、设置存储和 `schema_migrations` 源码相同，设置层仅增加向后兼容的可选字段。
 
@@ -398,7 +402,7 @@ hyprctl -j layers
 | OVL-11 | ✅ | 宿主崩溃自动重启/watchdog | 3 次退避重启（500/1500/3000ms）；实测 kill -9 后新宿主启动、layer/位置恢复；不可恢复错误直接回退 | 长时间 watchdog 仍可加强 | P1 |
 | OVL-12 | ✅ | 协议版本握手 | 真实宿主 e2e：`verify:overlay-protocol` 触发 `PROTOCOL_MISMATCH`；客户端握手/错误测试通过 | 已验（无能力协商） | P1 |
 | OVL-13 | ✅ | socket/多实例/stale 清理 | 唯一 socket（pid+时间+随机）、启动前清理 stale、0600、stop 删除；fake host 集成测试覆盖 | 已验 | P1 |
-| OVL-14 | ❌ | shared texture/DMA-BUF 零拷贝 | 当前 CPU bitmap + socket 拷贝 | 评估 `offscreen.useSharedTexture`，降 CPU/延迟 | P2 |
+| OVL-14 | ❌ | shared texture/DMA-BUF 零拷贝 | 研究完成：Electron 44.7.2 在 AMD/Mesa 交付单 plane BGRA 内容，Hyprland 导入成功；public handle 无 fence。详见 [OVL-14 研究](design/2026-11-29-ovl14-linux-dmabuf-research.md) | 实现 fd 传递、release ack、透明输入区域与 GPU/驱动回退 | P2 |
 | OVL-15 | ✅ | 4K/120Hz/大尺寸性能 | 4K@120Hz 输出、600×750 layer：10s 发送 551 帧（60fps cap）、0 次发送丢弃、host ack 约 1ms | 已验（渲染 60fps cap） | P1 |
 | OVL-16 | ✅ | 丢帧/背压/延迟指标 | host ack + controller 的发送统计；历史 557 帧、0 次发送丢弃、ack 约 1ms；非显示呈现延迟 | 已验 | P2 |
 | OVL-17 | ✅ | 滚轮/axis 输入 | 宿主转发 axis 增量；实测 uinput wheel → `mouseWheel` → 渲染页 `wheel`（±15） | 已验 | P1 |
@@ -453,7 +457,7 @@ hyprctl -j layers
 | UPD-02 | 🟡 | Linux release 资产 | 分支手动运行只打包、校验并上传 7 天预览产物；tag push 才发布，且要求 tag 与 package 版本一致 | 真实 tag Release、下载和升级验证 | P0 |
 | UPD-03 | ✅ | `APPIMAGE` 检测/手动更新 | 打包 Linux 无 `APPIMAGE` 时更新状态为 `error: unsupported`，UI 已加中/英/日文案；AppImage 才启用 | 已验 | P0 |
 | UPD-04 | ✅ | 更新签名/校验 | `latest-linux.yml` 提供 sha512；`verify:linux-artifacts` 校验宿主/产物校验和；脚本核对版本/路径/大小/AppImage sha512/完整宿主摘要/staging/更新源；无 GPG/minisign | 已验（sha512 校验） | P1 |
-| UPD-05 | 🟡 | Electron/宿主配套更新 | 本地完整 AppImage 1.3.7→1.3.8 已验：FUSE、宿主摘要与版本、健康确认、设置与会话读回 | 跨正式发行版的数据迁移及更换 Electron/宿主后的兼容性 | P1 |
+| UPD-05 | 🟡 | Electron/宿主配套更新 | 当前代码完整 AppImage 1.3.7→1.3.8 已验：FUSE、AppImageLauncher 固定路径、白名单参数、宿主摘要与版本、健康确认、同 userData 读回 | 跨正式发行版的数据迁移及更换 Electron/宿主后的兼容性 | P1 |
 | UPD-06 | ✅ | 回滚/旧版本保留 | 文件与进程回归通过；主机上中断候选整包启动后，固定路径恢复旧包，SHA-512 一致，旧版自动重启 | 用户数据迁移不随包回滚 | P2 |
 | SBX-01 | ✅ | SRT Linux 初始化 | 补齐 socat 后实机 `SandboxManager.initialize` + `wrapWithSandboxArgv`，bwrap 执行 `echo sandbox-ok` 成功 | 已验 | P0 |
 | SBX-02 | ✅ | 沙箱系统依赖 | bwrap/socat/rg 检测已实现；历史补 socat 后可执行，本次 PATH 缺 socat | 先安装依赖再测受限 Shell | P0 |
@@ -523,7 +527,7 @@ Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运�
 |---|---|---|
 | OVL-07/08/10 | 在主机健康桌面状态下复测热插拔、跨屏和遮挡 | 单次输出生命周期无 QS 新 crash；左右/上下布局、1x/2x、反复硬件重连与当前包 |
 | OVL-20 | 指针主题回退已验；继续真实触控/笔与拖动手势 | 真实触屏取消/多点、tablet-v2、触控笔；菜单无需 IME 输入 |
-| OVL-14 | 先核对 Electron shared texture 的 Linux handle/fence，再导入 DMA-BUF | GPU/驱动矩阵、释放回执、帧同步和 CPU 回退 |
+| OVL-14 | Linux handle/fence 已核对；两帧实测确认旧 buffer 在替换时 release。先做 feature-gated fd 通道与有界多 buffer 流水线原型，保持 CPU 回退 | GPU/驱动矩阵、帧同步、透明输入区域和 CPU 回退 |
 | FOCUS-01 | 项目侧继续依赖 Electron/Chromium 的 `app.setActivationToken` 与 tray/notification 调用链；主机升级到真正发送 token 的 QS 版本 | 通知/托盘用户动作后获得焦点；后台触发不抢焦点 |
 | UPD-05 | 用有实际代码或数据结构差异的正式版本复验，记录 Electron 和宿主版本 | 验证迁移前后的会话、设置及失败回滚后的可读性 |
 | UPD-02 | 先确定新版本号和 tag；获得发布授权后再推送 tag，或从 tag 手动勾选发布 | 在 fork 核对 Release 中的 AppImage、tar.gz、更新元数据及实际下载升级 |
