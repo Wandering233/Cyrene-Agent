@@ -11,13 +11,14 @@ import { ABOUT_LINES, BANNER_LINES } from "../banner/text.js";
 import { readState, writeState, type FirstLaunchRecord } from "../state/state.js";
 import { errLine, outLine } from "../util/log.js";
 import { runDoctor } from "../doctor.js";
+import { formatDisplayVersion } from "../../shared/version";
 
 export interface HandlerCtx {
   version: string;
 }
 
 function versionLine(ctx: HandlerCtx): string {
-  return `Cyrene Agent v${ctx.version}`;
+  return `Cyrene Agent v${formatDisplayVersion(ctx.version)}`;
 }
 
 export function cmdHello(): number {
@@ -31,7 +32,7 @@ export function cmdAbout(): number {
 }
 
 export function cmdVersion(ctx: HandlerCtx): number {
-  outLine(ctx.version);
+  outLine(formatDisplayVersion(ctx.version));
   return 0;
 }
 

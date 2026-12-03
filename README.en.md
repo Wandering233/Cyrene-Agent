@@ -1,3 +1,5 @@
+> **This repository is Jingxue's `cyreneOnHyprland` integration branch.** It tracks upstream `master` at `2f697527` and contains the currently validated Hyprland x64 and OpenCode Go changes. Fork builds keep the upstream core version with the valid SemVer suffix `-l`; the current package version is `1.3.7-l` and is displayed as `1.3.7l`.
+
 <div align="center">
 
 <img src="./docs/image/preview.png" alt="Cyrene Agent" width="800">

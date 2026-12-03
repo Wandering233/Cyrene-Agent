@@ -2,9 +2,9 @@ name: Linux / Wayland
 
 on:
   push:
-    branches: [master]
+    branches: [cyreneOnHyprland]
   pull_request:
-    branches: [master]
+    branches: [cyreneOnHyprland]
   workflow_dispatch:
 
 permissions:

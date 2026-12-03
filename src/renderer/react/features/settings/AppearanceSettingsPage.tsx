@@ -4,6 +4,7 @@ import { Alert, Button, Spin } from "antd";
 import { ArrowLeft, AudioLines, BarChart3, BookOpen, Bot, Boxes, Brain, FileText, Globe, Headphones, Heart, Mail, Monitor, Palette, Search, Power, Puzzle, Settings2, Smartphone, Sparkles, Type, Wrench } from "lucide-react";
 import { MCP } from "@lobehub/icons";
 import packageJson from "../../../../../package.json";
+import { formatDisplayVersion } from "../../../../shared/version";
 import { normalizeUiThemeChoice, type UiThemeChoice } from "../../../../shared/ui-theme";
 import {
   DEFAULT_MESSAGE_TYPOGRAPHY,
@@ -319,7 +320,7 @@ export function AppearanceSettingsPage({ section, onSelectSection, onBackToWorks
         <SettingsNavItem section="disclaimer" currentSection={section} icon={<FileText size={18} strokeWidth={1.8} />} label={t("settingsPage.disclaimer.navLabel")} onSelect={selectSection} />
         </nav>
         <div className="cy-settings-sidebar__footer">
-          v{packageJson.version}
+          v{formatDisplayVersion(packageJson.version)}
           {versionTitleKey && ` · ${t(versionTitleKey)}`}
         </div>
       </aside>

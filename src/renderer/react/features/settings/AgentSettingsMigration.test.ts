@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { siObsidian } from "simple-icons";
 import packageJson from "../../../../../package.json";
+import { formatDisplayVersion } from "../../../../shared/version";
 import { AppearanceSettingsPage } from "./AppearanceSettingsPage";
 
 // The model page is outside these routes and pulls in browser-only icon assets.
@@ -65,7 +66,7 @@ describe("agent settings migration", () => {
     // 1.3.0 起 footer 在 v 号后拼纪念称号（如"正式版"），普通版本只有 v 号，
     // 所以这里只断言 v 号在开头，不锁死整串文本
     const footer = host.querySelector(".cy-settings-sidebar__footer")?.textContent ?? "";
-    expect(footer.startsWith(`v${packageJson.version}`)).toBe(true);
+    expect(footer.startsWith(`v${formatDisplayVersion(packageJson.version)}`)).toBe(true);
   });
 
   it("opens memory in the React settings workspace and saves an edited long-term profile", async () => {

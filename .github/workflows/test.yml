@@ -2,9 +2,9 @@ name: Test
 
 on:
   push:
-    branches: [master]
+    branches: [cyreneOnHyprland]
   pull_request:
-    branches: [master]
+    branches: [cyreneOnHyprland]
 
 jobs:
   test:

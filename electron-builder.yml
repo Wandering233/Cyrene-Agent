@@ -94,7 +94,7 @@ nsis:
 linux:
   publish:
     provider: github
-    owner: Playa-Cyrene
+    owner: Wandering233
     repo: Cyrene-Agent
   icon: assets/icon-presets/cyrene-sun.png
   extraResources:

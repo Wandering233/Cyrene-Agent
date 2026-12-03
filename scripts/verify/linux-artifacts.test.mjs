@@ -8,7 +8,7 @@ import { parse, stringify } from "yaml";
 import { verifyLinuxArtifacts } from "./linux-artifacts.mjs";
 
 let root, binDir, staged, metadata;
-const publish = { provider: "github", owner: "Playa-Cyrene", repo: "Cyrene-Agent" };
+const publish = { provider: "github", owner: "Wandering233", repo: "Cyrene-Agent" };
 const sha = (bytes, kind, encoding = "hex") => createHash(kind).update(bytes).digest(encoding);
 const testLinux = process.platform === "linux" ? test : test.skip;
 async function verify() {
@@ -41,10 +41,10 @@ beforeEach(async () => {
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
 testLinux("完整产物通过", async () => { assert.deepEqual((await verify()).errors, []); });
-testLinux("Linux 产物跟随上游正式 SemVer", async () => {
+testLinux("Linux 分叉版本保留合法 SemVer 的 -l 后缀", async () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const pkg = JSON.parse(await readFile(path.join(repoRoot, "package.json"), "utf8"));
-  assert.match(pkg.version, /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/);
+  assert.match(pkg.version, /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-l$/);
 });
 testLinux("缺失安装 worker 会拒绝产物", async () => {
   await rm(path.join(binDir,"appimage-worker.py"));
@@ -89,34 +89,40 @@ testLinux("拒绝与当前 staging 不同的包内原生资源", async () => {
   await writeFile(path.join(staged, "cyrene-overlay-host"), "new host");
   assert.ok((await verify()).errors.some((e) => e.includes("staged native artifact mismatch")));
 });
-testLinux("拒绝指向 fork 的更新配置", async () => {
-  await writeFile(path.join(root, "linux-unpacked/resources/app-update.yml"), stringify({ ...publish, owner: "Wandering233" }));
+testLinux("拒绝仍指向上游的更新配置", async () => {
+  await writeFile(path.join(root, "linux-unpacked/resources/app-update.yml"), stringify({ ...publish, owner: "Playa-Cyrene" }));
   assert.ok((await verify()).errors.some((e) => e.includes("owner mismatch")));
 });
-testLinux("CI 触发与 Linux 更新配置跟随上游 master", async () => {
+testLinux("CI 触发与 Linux 更新配置使用当前 fork 分支", async () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const workflow = parse(await readFile(path.join(repoRoot, ".github/workflows/linux.yml"), "utf8"));
-  assert.deepEqual(workflow.on.push.branches, ["master"]);
-  assert.deepEqual(workflow.on.pull_request.branches, ["master"]);
+  assert.deepEqual(workflow.on.push.branches, ["cyreneOnHyprland"]);
+  assert.deepEqual(workflow.on.pull_request.branches, ["cyreneOnHyprland"]);
   const config = parse(await readFile(path.join(repoRoot, "electron-builder.yml"), "utf8"));
   assert.deepEqual(config.linux.publish, publish);
   assert.equal(config.publish.owner, "Playa-Cyrene");
 });
 
-testLinux("Linux AppImage 预览工作流只上传 artifact", async () => {
+testLinux("Linux 发布工作流在分支手动运行时不创建 release", async () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const workflow = parse(await readFile(path.join(repoRoot, ".github/workflows/release-linux.yml"), "utf8"));
-  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.equal(workflow.on.workflow_dispatch.inputs.publish.default, false);
+  assert.equal(workflow.on.workflow_dispatch.inputs.publish.type, "boolean");
   const steps = workflow.jobs["linux-release"].steps;
   const upload = steps.find((step) => step.name === "Upload Linux build artifacts");
   const release = steps.find((step) => step.name === "Publish Linux release");
   const version = steps.find((step) => step.name === "Check tag matches package version");
   const electron = steps.find((step) => step.name === "Ensure Electron binary is installed");
-  assert.equal(release, undefined);
-  assert.equal(version, undefined);
-  assert.equal(upload.if, undefined);
+  assert.match(upload.if, /inputs\.publish == false/);
+  assert.match(upload.if, /refs\/heads\//);
+  assert.match(release.if, /refs\/tags\/v/);
+  assert.match(release.if, /inputs\.publish == true/);
+  assert.match(version.if, /refs\/tags\/v/);
+  assert.match(version.run, /GITHUB_REF_NAME/);
+  assert.match(version.run, /package\.json/);
   assert.match(electron.run, /pnpm rebuild electron/);
   assert.match(electron.run, /pnpm exec electron --no-sandbox --version/);
   assert.equal(upload.uses, "actions/upload-artifact@v7");
   assert.equal(upload.with["retention-days"], 7);
+  assert.equal(release.uses, "softprops/action-gh-release@v2");
 });

@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { isNewerVersion, isValidPluginVersion } from "./version";
+import { formatDisplayVersion, isNewerVersion, isValidPluginVersion } from "./version";
+
+describe("formatDisplayVersion", () => {
+  it("把 Linux 分叉的 SemVer 后缀显示为紧凑形式", () => {
+    expect(formatDisplayVersion("1.3.7-l")).toBe("1.3.7l");
+    expect(formatDisplayVersion(" 1.4.0-l.1 ")).toBe("1.4.0l.1");
+  });
+
+  it("不改写其它预发布号和正式版", () => {
+    expect(formatDisplayVersion("1.3.7-beta.1")).toBe("1.3.7-beta.1");
+    expect(formatDisplayVersion("1.3.7")).toBe("1.3.7");
+  });
+});
 
 describe("isValidPluginVersion", () => {
   it("接受标准三段数字版本", () => {
