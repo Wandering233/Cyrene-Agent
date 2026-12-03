@@ -5,10 +5,10 @@ name: plugin-sdk
 # - plugin-sdk-v* 标签通过 Trusted Publishing（OIDC + provenance）发布到 npm
 on:
   push:
-    branches: [master]
+    branches: [cyreneOnHyprland]
     tags: ["plugin-sdk-v*"]
   pull_request:
-    branches: [master]
+    branches: [cyreneOnHyprland]
 
 jobs:
   build-test:

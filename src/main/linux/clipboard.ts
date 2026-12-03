@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { clipboard } from "electron";
 
@@ -45,7 +46,10 @@ export async function writeSystemClipboardText(text: string): Promise<void> {
   clipboard.writeText(text);
 }
 
-export function parseClipboardFileUris(text: string): string[] {
+export function parseClipboardFileUris(
+  text: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   const paths: string[] = [];
   const seen = new Set<string>();
   for (const line of text.split(/\r?\n/)) {
@@ -54,7 +58,10 @@ export function parseClipboardFileUris(text: string): string[] {
     try {
       const url = new URL(value);
       if (url.protocol !== "file:") continue;
-      const filePath = decodeURIComponent(url.pathname);
+      // POSIX must not turn an authority into a same-named local path. Windows
+      // uses a non-empty authority for UNC paths, so preserve it there.
+      if ((platform !== "win32" && url.hostname) || url.username || url.password) continue;
+      const filePath = fileURLToPath(url, { windows: platform === "win32" });
       if (!filePath || seen.has(filePath)) continue;
       seen.add(filePath);
       paths.push(filePath);

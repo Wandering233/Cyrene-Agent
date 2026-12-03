@@ -6,8 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setPetMenuControlHandler, setScreenshotControlHandler, startControlServer } from "./control-server";
 
 const tempDirs: string[] = [];
+let pipeCounter = 0;
 
 function makeSocketPath(): string {
+  if (process.platform === "win32") {
+    return `\\\\.\\pipe\\cyrene-control-test-${process.pid}-${++pipeCounter}`;
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-control-test-"));
   tempDirs.push(dir);
   return path.join(dir, "control.sock");
@@ -76,7 +80,7 @@ describe("control socket", () => {
     }
   });
 
-  it("creates a 0600 socket and removes it on close", async () => {
+  it.skipIf(process.platform === "win32")("creates a 0600 socket and removes it on close", async () => {
     const root = path.dirname(makeSocketPath());
     const runtimeDir = path.join(root, "private-runtime");
     const socketPath = path.join(runtimeDir, "control.sock");

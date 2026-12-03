@@ -1,4 +1,4 @@
-> This checkout is the `cyreneOnHyprland` fork. Linux verification is limited to Hyprland; see the [Linux / Hyprland guide](docs/linux.md) for setup, current behavior, test evidence, and the Quickshell crash investigation. The general project description below is retained from upstream.
+> **This repository is Jingxue's `cyreneOnHyprland` integration branch.** It tracks upstream `master` at `2f697527` and contains the currently validated Hyprland x64 and OpenCode Go changes. Fork builds keep the upstream core version with the valid SemVer suffix `-l`; the current package version is `1.3.7-l` and is displayed as `1.3.7l`.
 
 <div align="center">
 
@@ -14,7 +14,7 @@
 
 
 
-**Cyrene-Agent is a Windows Live2D AI desktop companion centered around Cyrene from _Honkai: Star Rail_.**
+**Cyrene-Agent is a Live2D AI desktop companion centered around Cyrene from _Honkai: Star Rail_. It supports Windows and provides a validated Linux adaptation for Arch Linux / Hyprland x64.**
 
 > A desktop Live2D conversational Agent built with Electron and TypeScript.  
 > Centered around Cyrene's character design and powered by the self-developed CyreneHarness engine and DMAE memory engine,  
@@ -144,14 +144,15 @@ Building a distributable Windows version (automatically builds both the Electron
 pnpm run package:win:dir
 ```
 
-Linux development and packaging for this branch:
+Linux is currently validated on Arch Linux / Hyprland x64. Install Rust, `pkgconf`, `libxkbcommon`, and the required Wayland utilities, then run:
 
 ```bash
-pnpm run package:linux:dir   # unpacked directory for quick validation
+pnpm run build:overlay-host
+pnpm run package:linux:dir   # unpacked directory
 pnpm run package:linux       # AppImage + tar.gz
 ```
 
-See [Linux / Hyprland guide](./docs/linux.md) (Chinese) for details.
+See the [Linux / Hyprland guide](./docs/linux.md) for dependencies, input-region behavior, screenshots, and known limitations. Other desktops and X11 are not currently supported.
 
 ### 3. Install BGE-M3 (Recommended)
 
@@ -256,7 +257,7 @@ Cyrene currently targets and is primarily tested on **Windows 10 / 11**.
 |---|:---:|---|
 | Windows 10 / 11 | ✅ Tested | Primary supported platform |
 | macOS | ⚠️ Not fully verified | The Electron application may run, but transparent windows, mouse passthrough, and window layering may have compatibility issues |
-| Linux | ⚠️ Not fully verified | Differences in desktop environments and system keyrings may affect some features |
+| Linux | ✅ Hyprland x64 tested | Validated on Arch Linux / Hyprland; other desktops and X11 are not currently supported |
 
 The `game-bot` module uses the native `nut.js` dependency and has only been tested end to end on Windows.
 

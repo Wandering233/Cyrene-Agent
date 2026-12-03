@@ -108,9 +108,9 @@ describe("OpenCode Go 推理目录", () => {
     });
   });
 
-  test("gpt-6-luna 声明可关闭，kimi-k2.7-code 声明固定推理", () => {
+  test("gpt-6-luna 声明可关闭，mimo-v2.6-flash 声明固定推理", () => {
     expect(resolveReasoningCapability("opencode-go", "gpt-6-luna").supportsDisable).toBe(true);
-    expect(resolveReasoningCapability("opencode-go", "kimi-k2.7-code")).toMatchObject({
+    expect(resolveReasoningCapability("opencode-go", "mimo-v2.6-flash")).toMatchObject({
       control: "fixed-on",
       requestStyle: "none",
       supportsDisable: false,

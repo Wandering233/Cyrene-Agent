@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   AutoComplete,
@@ -51,6 +51,7 @@ import type { TimeoutSettings } from "../../../../shared/timeout-types";
 import { DEFAULT_TIMEOUT_SETTINGS } from "../../../../shared/timeout-types";
 import { CUSTOM_ENDPOINT_PROVIDERS, getCustomEndpointMode, type CustomEndpointMode } from "../../../settings/custom-endpoint-state";
 import { MODEL_PRESETS, presetTransportUrl } from "../../../settings/api/presets";
+import { isOpenCodeGoEndpoint } from "../../../../shared/opencode-go";
 import type { ModelPreset } from "../../../settings/shared/types";
 import { useTranslation } from "../../i18n";
 import { SettingsInput, SettingsPasswordInput, SettingsSwitch } from "../../components/ui/SettingsControls";
@@ -221,8 +222,8 @@ function parseContextWindow(value: string): number | undefined {
   return Number.isSafeInteger(tokens) && tokens >= 4096 ? tokens : undefined;
 }
 
-function defaultModelOption(): ModelOptionDraft {
-  return { multimodal: true, contextWindowTokens: "256000" };
+function defaultModelOption(multimodal = true): ModelOptionDraft {
+  return { multimodal, contextWindowTokens: "256000" };
 }
 
 const searchTargetPanels: Record<string, "advanced" | "runtime"> = {
@@ -251,6 +252,9 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
     Object.fromEntries(presetModelsOf(MODEL_PRESETS[0]).map((item) => [item, defaultModelOption()])),
   );
   const [newModel, setNewModel] = useState("");
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const refreshEpoch = useRef(0);
+  const currentApiKeyRef = useRef("");
   const [modelOptionModalOpen, setModelOptionModalOpen] = useState(false);
   const [editingModelId, setEditingModelId] = useState<string>();
   const [modelOptionModelId, setModelOptionModelId] = useState("");
@@ -287,6 +291,10 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
 
   const preset = useMemo(() => findPreset(provider), [provider]);
   const customMode = getCustomEndpointMode(provider);
+  const discoveryPreset = isOpenCodeGoEndpoint(baseUrl.trim()) ? findPreset("OpenCode Go") : preset;
+  currentApiKeyRef.current = currentApiKey();
+  const canRefreshModels = transport === "openai"
+    && (preset.modelDiscovery === "openai" || isOpenCodeGoEndpoint(baseUrl.trim()));
   const endpointPreview = baseUrl.trim() ? resolveApiEndpoint(baseUrl, transport).url : "";
   const currentDraftSignature = modelProfileDraftSignature({
     provider,
@@ -305,6 +313,11 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
     value: item.providerName,
     label: <span className="cy-model-provider-option">{providerIcon(item.providerName, 20)}<span>{item.shortName}</span></span>,
   }));
+
+  useEffect(() => {
+    refreshEpoch.current += 1;
+    setRefreshingModels(false);
+  }, [activeId, provider, baseUrl, transport, apiKey]);
 
   useEffect(() => {
     const panel = searchTarget && searchTargetPanels[searchTarget.id];
@@ -356,6 +369,8 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   }, []);
 
   function applyProfile(profile: ModelProfile) {
+    refreshEpoch.current += 1;
+    setRefreshingModels(false);
     const nextPreset = profilePreset(profile.provider);
     const nextTransport = profile.explicitTransport ?? nextPreset.transport;
     const nextDisplayName = profile.displayName ?? nextPreset.shortName;
@@ -417,6 +432,8 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   }
 
   function changeProvider(nextProvider: string) {
+    refreshEpoch.current += 1;
+    setRefreshingModels(false);
     const nextPreset = findPreset(nextProvider);
     const nextMode = getCustomEndpointMode(nextProvider);
     setProvider(nextProvider);
@@ -586,6 +603,66 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
 
   function currentApiKey() {
     return customMode === "local" && !apiKey.trim() ? LOCAL_ENDPOINT_AUTH_FALLBACK : apiKey.trim();
+  }
+
+  async function refreshProviderModels() {
+    if (!canRefreshModels || !window.settings?.discoverModels) return;
+    const epoch = ++refreshEpoch.current;
+    const requested = { activeId, provider, baseUrl: baseUrl.trim(), transport, apiKey: currentApiKey() };
+    setRefreshingModels(true);
+    setStatus({ kind: "info", text: t("settingsPage.modelSettings.modelListRefreshing") });
+    try {
+      const result = await window.settings.discoverModels({
+        provider: requested.provider,
+        baseUrl: requested.baseUrl,
+        apiKey: requested.apiKey,
+        explicitTransport: requested.transport,
+      });
+      if (epoch !== refreshEpoch.current
+        || activeId !== requested.activeId
+        || provider !== requested.provider
+        || baseUrl.trim() !== requested.baseUrl
+        || transport !== requested.transport
+        || currentApiKeyRef.current !== requested.apiKey) return;
+      if (!result.ok) {
+        setStatus({
+          kind: "error",
+          text: t("settingsPage.modelSettings.modelListRefreshFailed", { error: result.error }),
+        });
+        return;
+      }
+      const discovered = [...new Set(result.models.map((item) => item.trim()).filter(Boolean))];
+      if (discovered.length === 0) {
+        setStatus({
+          kind: "error",
+          text: t("settingsPage.modelSettings.modelListRefreshFailed", {
+            error: t("settingsPage.modelSettings.modelListRefreshEmpty"),
+          }),
+        });
+        return;
+      }
+      const knownVisionModels = new Set(discoveryPreset.visionModels ?? []);
+      setModels(discovered);
+      setModelOptions(Object.fromEntries(discovered.map((item) => [
+        item,
+        modelOptions[item] ?? defaultModelOption(knownVisionModels.has(item)),
+      ])));
+      if (!discovered.includes(model)) setModel(discovered[0]);
+      setStatus({
+        kind: "success",
+        text: t("settingsPage.modelSettings.modelListRefreshSuccess", { count: discovered.length }),
+      });
+    } catch (error) {
+      if (epoch !== refreshEpoch.current) return;
+      setStatus({
+        kind: "error",
+        text: t("settingsPage.modelSettings.modelListRefreshFailed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      });
+    } finally {
+      if (epoch === refreshEpoch.current) setRefreshingModels(false);
+    }
   }
 
   function validateProfile(): string | null {
@@ -955,6 +1032,20 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
                 <div className="cy-model-field">
                   <span data-settings-search-id="settingsPage.modelSettings.modelList">{t("settingsPage.modelSettings.modelList")}</span>
                   <div className="cy-model-list-editor">
+                    {canRefreshModels && (
+                      <div className="cy-model-list-refresh">
+                        <Button
+                          type="text"
+                          size="small"
+                          loading={refreshingModels}
+                          icon={<RefreshCw size={14} />}
+                          onClick={() => void refreshProviderModels()}
+                          aria-label={t("settingsPage.modelSettings.modelListRefresh")}
+                        >
+                          {t("settingsPage.modelSettings.modelListRefresh")}
+                        </Button>
+                      </div>
+                    )}
                     <Radio.Group
                       className="cy-model-list-options"
                       value={model}
@@ -1005,7 +1096,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
                       <AutoComplete
                         className="cy-model-list-autocomplete"
                         classNames={{ popup: { root: "cy-model-list-dropdown" } }}
-                        options={preset.mainModels.map((value) => ({ value }))}
+                        options={[...new Set([...models, ...preset.mainModels])].map((value) => ({ value }))}
                         value={newModel}
                         onChange={setNewModel}
                         onSelect={(value) => setNewModel(value)}

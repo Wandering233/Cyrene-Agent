@@ -1,8 +1,8 @@
 # Linux / Hyprland 开发与验收
 
-更新于 **2026-11-29**。本文记录 `cyreneOnHyprland` 分支的 Linux 安装、验收和排障。
+更新于 **2026-12-01**。本文记录 Hyprland x64 Linux 适配的安装、验收和排障。
 
-上游基线为 `master@56be76ad`。Linux 分叉跟随上游核心版本并追加合法 SemVer 预发布后缀 `-l`，当前包版本为 `1.3.7-l`，界面显示为 `1.3.7l`；Git tag、更新元数据和运行时版本统一使用 `1.3.7-l`。
+实现基于 `master@70354583` 整理。Linux 包版本、更新元数据和发布来源跟随上游，不引入 fork 专用版本后缀。
 
 ## 范围与现状
 
@@ -44,7 +44,7 @@ pnpm run package:linux        # AppImage + tar.gz，本地构建，不发布
 pnpm run verify:linux-artifacts
 ```
 
-产物在 `release/`。打包时将 `resources/bin/linux/` 下的两个宿主、`cyrene-fd-bridge.node` 和 `SHA256SUMS` 放入包内 `resources/bin/`。校验检查版本、AppImage 路径、大小和 SHA-512，以及宿主摘要和更新源。Linux 更新源指向 `Wandering233/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新。本地双版本整包替换、健康检查和回滚已验；正式发布后的真实下载与升级仍待验收。
+产物在 `release/`。打包时将 `resources/bin/linux/` 下的两个宿主、`cyrene-fd-bridge.node` 和 `SHA256SUMS` 放入包内 `resources/bin/`。校验检查版本、AppImage 路径、大小和 SHA-512，以及宿主摘要和更新源。Linux 更新源指向 `Playa-Cyrene/Cyrene-Agent`；其他平台沿用原配置。目录版没有 `APPIMAGE` 时只支持手动更新。本地双版本整包替换、健康检查和回滚已验；正式发布后的真实下载与升级仍待验收。
 
 Hyprland 不在 Electron 默认识别的 Linux 桌面列表中，`safeStorage` 会退回 `basic_text`。应用在 `app.ready` 前显式选择 `gnome-libsecret`，用户传入 `--password-store` 时保留其选择。2026-11-29 在主机隔离用户目录中实测：频道密钥以 `enc:` 写入 `channels-settings.json`，应用重启后解密为原值；sticker 文件选择器打开了 `xdg-desktop-portal-gtk` 的 “Open File” 窗口。
 
@@ -155,7 +155,7 @@ CYRENE_PET_DMABUF=1 pnpm start
 | Toast | 历史右下角 440×100、点击激活；独立提醒窗口 Tab/Enter/Space/Escape 通过 |
 | 沙箱网络 | SRT + bubblewrap 真实 HTTPS：allowlist 内域名经父代理和 DNS 成功，改白名单后请求在父代理前被拒绝 |
 | 自启动/启动 | 较早 AppImage/目录版和 XDG autostart 有实测；提交 `52cf9b65` 的预览 AppImage 已通过 systemd 用户服务在当前 Hyprland 原生 Wayland 启动，控制接口与提醒/桌宠菜单/Toast/桌宠开关均成功 |
-| 最终本地包 | 2026-11-29：`1.3.7-l`（界面 `1.3.7l`），AppImage 1,487,962,392 字节、tar.gz 1,434,085,609 字节；宿主 0.2.0；AppImage 的版本/路径/大小/SHA-512/更新源通过；tar 完整 gzip 校验通过，`app.asar`、两宿主、fd bridge、worker 和 `SHA256SUMS` 的摘要及权限与最终打包目录一致 |
+| 最终本地包 | 2026-11-29：预验证分支包（`1.3.7-l`），AppImage 1,487,962,392 字节、tar.gz 1,434,085,609 字节；宿主 0.2.0；AppImage 的版本/路径/大小/SHA-512/更新源通过；tar 完整 gzip 校验通过，`app.asar`、两宿主、fd bridge、worker 和 `SHA256SUMS` 的摘要及权限与最终打包目录一致 |
 | 前序 CI 预览包 | 2026-11-29 提交 `52cf9b65`：AppImage 809,533,388 字节、tar.gz 788,824,259 字节；`latest-linux.yml` 版本/路径/大小/SHA-512 与下载产物一致；临时 HOME/userData 启动后聊天、提醒中心、桌宠菜单窗口为原生 Wayland，两宿主存活，无新增 cyrene/QS core |
 | 性能 | 历史 60s 主进程 RSS -7.0%、CPU 6.7%、fd 157→156；4K@120Hz 输出、600×750 layer 10s 发送 551 帧 |
 
@@ -384,8 +384,8 @@ hyprctl -j layers
 | bottom 被 top 覆盖 | 启动/设置/重启使用 bottom，置顶启用时明确 overlay |
 | 快捷键不在搜索索引 | 注册稳定 ID，三语搜索完整性通过 |
 | 输入框旧颜色变量 | 改用 --rb-* 角色令牌，主题契约通过 |
-| CI 监听旧分支 | push/PR 改为 cyreneOnHyprland，加入产物测试；远程尚未跑 |
-| fork 更新源仍指上游 | Linux publish 改为 Wandering233，新包配置校验通过 |
+| CI 监听分支不一致 | Linux 作业监听 `master` push/PR，并加入宿主与产物测试 |
+| Linux 更新源不一致 | publish 固定指向上游 `Playa-Cyrene/Cyrene-Agent`，新包配置校验通过 |
 | 矩形画对角线 | 直线仅在 arrow 分支，矩形 PNG 像素/撤销/取消/权限测试通过 |
 | 只检查 sha512 字段存在 | 校验实际 AppImage 摘要、大小、版本/路径、完整宿主摘要与 staging/更新源 |
 
@@ -421,7 +421,7 @@ hyprctl -j layers
 | OVL-22 | ✅ | input region 精度/CPU | 大帧 >300k 像素使用 6px 网格、小帧 4px；600×750 全不透明帧区域计算单测 <50ms | 已验（自适应量化） | P2 |
 | OVL-23 | ✅ | 不可见时停止渲染 | 隐藏时帧流停止、offscreen 60→2fps；show 恢复 60 并补发最新帧；无锁屏/遮挡通知 | 已验（帧流停止） | P2 |
 | OVL-24 | ❌ | arm64/多架构 | 只构建当前 x64 | arm64 交叉构建/打包 | P1 |
-| OVL-25 | ✅ | 宿主 CI/校验和 | fork 的 `native` 作业通过 47 项 Rust 测试，构建两份宿主并校验 SHA-256 | Ubuntu 24.04 x64 | P1 |
+| OVL-25 | ✅ | 宿主 CI/校验和 | 预验证分支的 `native` 作业通过 47 项 Rust 测试，构建两份宿主并校验 SHA-256 | Ubuntu 24.04 x64 | P1 |
 | OVL-26 | ❌ | AppImage glibc/依赖兼容 | 本机 Arch 构建 | 旧发行版验证；libwayland 依赖声明 | P1 |
 | OVL-27 | ➖ | KDE/Sway/GNOME/多屏 E2E | 按用户要求不做跨 DE | 不适用 | P0 |
 
@@ -521,13 +521,13 @@ CYRENE_SANDBOX_NO_PROXY=localhost,.internal.example.com
 | QA-03 | ✅ | 资源采样 | 历史 60s 主进程 RSS -7.0%、CPU 6.7%、fd 157→156 | 仅短时主进程采样；QS 异常期间数据不能代表正常桌面 | P1 |
 | QA-04 | ✅ | 失败路径 | 新回归会捕获 QS crash/restart 与 Wayland 协议错误； fake host 覆盖：协议错、启动超时、二进制 spawn 失败、ready 前退出；0600/停止/清理 | 已验（Hyprland fake host） | P1 |
 | QA-05 | ✅ | 协议流/边界 | 两宿主共用 Decoder：有界行、分片/合并、截断、frame-before-init、seq 重复/倒序、尺寸/缩放验证、2000 例流 fuzz；真实宿主测试通过 | 当前协议测试已验；长期 fuzz 可增强 | P2 |
-| QA-06 | ✅ | 本地打包产物 | `1.3.7-l` 最终 AppImage/tar.gz 已完成摘要、更新源、gzip 完整性和关键成员/权限比对；最终 `linux-unpacked` 在当前 Hyprland 启动并进入 ready，普通窗口、控制接口、两宿主和 fd bridge 通过 | 输入/升级/旧发行版另列 | P1 |
-| QA-07 | ✅ | Linux CI | fork 上同一提交的 `node` 和 `native` 均通过 | 包含产物校验测试；发布仍归 UPD-02 | P0 |
+| QA-06 | ✅ | 本地打包产物 | 预验证包 AppImage/tar.gz 已完成摘要、更新源、gzip 完整性和关键成员/权限比对；最终 `linux-unpacked` 在当前 Hyprland 启动并进入 ready，普通窗口、控制接口、两宿主和 fd bridge 通过 | 输入/升级/旧发行版另列 | P1 |
+| QA-07 | ✅ | Linux CI | 预验证分支上同一提交的 `node` 和 `native` 均通过 | 包含产物校验测试；发布另列 | P0 |
 | QA-08 | ✅ | 无障碍/减少动画 | 非聚焦 overlay 保留；托盘/CLI 主动打开提醒中心，真实普通窗口 Tab/Enter/Space/Escape 通过；reduced-motion/高对比保留 | 键盘提醒入口已验；桌宠菜单键盘/IME 另列 OVL-21 | P2 |
 
-Linux 发布工作流的 `workflow_dispatch` 默认 `publish=false`：分支运行只上传 `linux-release-preview-<sha>`，不会创建 Release；从 tag 手动发布也必须显式勾选。tag push 会发布，但先校验 `v*` 标签与 `package.json.version` 一致。发布前 dry-run 首次因干净 runner 没有 Electron 二进制失败，第二次又在 root 拥有的 SUID sandbox 上执行版本探针失败；工作流现会先运行 `pnpm rebuild electron`，再用 `--no-sandbox` 仅做版本探测。回归测试由 17 项增至 18 项。
+Linux AppImage 预览工作流仅支持手动触发，只上传 `linux-release-preview-<sha>` artifact，不创建 Release。工作流会先运行 `pnpm rebuild electron`，再用 `--no-sandbox` 仅做版本探测。发布流程继续由上游现有 Release 规范负责。
 
-[最终包含剪贴板修复的 dry-run](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46181531313) 在提交 `c44eea70` 上完成 Linux 打包、产物校验和预览上传。分支路径的 tag 版本检查和 release 发布均为 skipped，fork 的 release 数量保持 0。预览产物约 1.60 GB，保留到 2026-12-05；旧预览产物已删除。tag 版本检查另以 `v1.3.7` 对当前 `package.json` 做本地验证，并由工作流解析测试覆盖。
+[最终包含剪贴板修复的 dry-run](https://github.com/Wandering233/Cyrene-Agent/actions/runs/46181531313) 在提交 `c44eea70` 上完成 Linux 打包、产物校验和预览上传。预览产物约 1.60 GB；测试期间未创建 Release。
 
 ## 后续方案与顺序
 

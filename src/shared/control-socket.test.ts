@@ -4,19 +4,20 @@ import { describe, expect, it } from "vitest";
 import {
   resolveControlSocketDirectory,
   resolveControlSocketPath,
+  isWindowsNamedPipePath,
 } from "./control-socket";
 
 describe("control socket path", () => {
   it("uses XDG_RUNTIME_DIR when it is available", () => {
     const runtimeDir = path.join(path.sep, "run", "user", "1234");
     expect(resolveControlSocketDirectory({ XDG_RUNTIME_DIR: runtimeDir })).toBe(runtimeDir);
-    expect(resolveControlSocketPath({ XDG_RUNTIME_DIR: runtimeDir })).toBe(
+    expect(resolveControlSocketPath({ XDG_RUNTIME_DIR: runtimeDir }, "linux")).toBe(
       path.join(runtimeDir, "cyrene-control.sock"),
     );
   });
 
   it("uses a user-specific private fallback instead of the shared temp root", () => {
-    const socketPath = resolveControlSocketPath({ XDG_RUNTIME_DIR: "  " });
+    const socketPath = resolveControlSocketPath({ XDG_RUNTIME_DIR: "  " }, "linux");
     const uid = process.getuid?.();
     const expectedDirectory = uid === undefined
       ? path.join(os.tmpdir(), "cyrene-control-user-")
@@ -29,5 +30,11 @@ describe("control socket path", () => {
     }
     expect(socketPath).not.toBe(path.join(os.tmpdir(), "cyrene-control.sock"));
     expect(path.basename(socketPath)).toBe("cyrene-control.sock");
+  });
+
+  it("uses a Windows named-pipe path outside the temp filesystem", () => {
+    const socketPath = resolveControlSocketPath({}, "win32");
+    expect(isWindowsNamedPipePath(socketPath)).toBe(true);
+    expect(socketPath).toMatch(/^\\\\\.\\pipe\\cyrene-control-(?:uid-\d+|user-[a-f0-9]{16})$/);
   });
 });

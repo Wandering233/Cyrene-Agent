@@ -4,8 +4,8 @@ import { Alert, Button, Spin } from "antd";
 import { ArrowLeft, AudioLines, BarChart3, BookOpen, Bot, Boxes, Brain, FileText, Globe, Headphones, Heart, Mail, Monitor, Palette, Search, Power, Puzzle, Settings2, Smartphone, Sparkles, Type, Wrench } from "lucide-react";
 import { MCP } from "@lobehub/icons";
 import packageJson from "../../../../../package.json";
-import { normalizeUiThemeChoice, type UiThemeChoice } from "../../../../shared/ui-theme";
 import { formatDisplayVersion } from "../../../../shared/version";
+import { normalizeUiThemeChoice, type UiThemeChoice } from "../../../../shared/ui-theme";
 import {
   DEFAULT_MESSAGE_TYPOGRAPHY,
   MESSAGE_TYPOGRAPHY_RANGES,

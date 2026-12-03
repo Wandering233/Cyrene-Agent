@@ -16,7 +16,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("captureLinuxScreenshot (Hyprland backend)", () => {
+describe.skipIf(process.platform !== "linux")("captureLinuxScreenshot (Hyprland backend)", () => {
   it("runs grim for a full-screen capture", async () => {
     const outputDirectory = makeTempDir();
     const run = vi.fn(async (command: string, args: string[]) => {
@@ -80,7 +80,7 @@ describe("captureLinuxScreenshot (Hyprland backend)", () => {
   });
 });
 
-describe("screenshot retention", () => {
+describe.skipIf(process.platform !== "linux")("screenshot retention", () => {
   it("writes captured files with 0600", async () => {
     const outputDirectory = makeTempDir();
     const run = vi.fn(async (command: string, args: string[]) => {
@@ -114,7 +114,7 @@ describe("screenshot retention", () => {
   });
 });
 
-describe("window capture", () => {
+describe.skipIf(process.platform !== "linux")("window capture", () => {
   it("uses the active Hyprland window geometry", async () => {
     const outputDirectory = makeTempDir();
     const run = vi.fn(async (command: string, args: string[]) => {
@@ -135,7 +135,7 @@ describe("window capture", () => {
   });
 });
 
-describe("window capture fallback", () => {
+describe.skipIf(process.platform !== "linux")("window capture fallback", () => {
   it("uses cursor clients when activewindow is null", async () => {
     const outputDirectory = makeTempDir();
     const run = vi.fn(async (command: string, args: string[]) => {
