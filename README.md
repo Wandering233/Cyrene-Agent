@@ -492,6 +492,13 @@ MIT 仅约束本仓库的源代码，不适用于角色、Live2D 模型与美术
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/Wandering233">
+                    <img src="https://avatars.githubusercontent.com/u/176683666?v=4" width="48;" alt="Wandering233"/>
+                    <br />
+                    <sub><b>Wandering233</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/Unknownuserfrommars">
                     <img src="https://avatars.githubusercontent.com/u/163658509?v=4" width="48;" alt="Unknownuserfrommars"/>
                     <br />
@@ -540,6 +547,8 @@ MIT 仅约束本仓库的源代码，不适用于角色、Live2D 模型与美术
                     <sub><b>梨衣、</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/modusensus">
                     <img src="https://avatars.githubusercontent.com/u/286686549?v=4" width="48;" alt="modusensus"/>
@@ -547,8 +556,6 @@ MIT 仅约束本仓库的源代码，不适用于角色、Live2D 模型与美术
                     <sub><b>Modusensus</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/codex">
                     <img src="https://avatars.githubusercontent.com/u/267193182?v=4" width="48;" alt="codex"/>
