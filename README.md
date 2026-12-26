@@ -1,4 +1,4 @@
-> **本仓库是荆雪的 `cyreneOnHyprland` 集成分支。** 已同步上游 `master` 的 `0e73a426`，并合入当前已验证的 Hyprland x64 与 OpenCode Go 改动。Linux 分叉版本跟随上游核心版本并使用合法 SemVer 后缀 `-l`，当前包版本为 `1.3.7-l`，界面显示为 `1.3.7l`。安装、验收与限制见 [Linux / Hyprland 文档](./docs/linux.md)。
+> **`cyreneOnHyprland` 是面向 Hyprland x64 的 Linux 分支，包含 OpenCode Go 支持。** 安装和使用见 [Linux / Hyprland 指南](./docs/linux.md)。包版本在上游版本号后加 `-l`，例如 `1.3.7-l` 在界面中显示为 `1.3.7l`。
 
 <p align="center">
   <img src="./docs/image/preview.png" alt="Cyrene Agent" width="800">

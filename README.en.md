@@ -1,4 +1,4 @@
-> **This repository is Jingxue's `cyreneOnHyprland` integration branch.** It tracks upstream `master` at `0e73a426` and contains the currently validated Hyprland x64 and OpenCode Go changes. Fork builds keep the upstream core version with the valid SemVer suffix `-l`; the current package version is `1.3.7-l` and is displayed as `1.3.7l`.
+> **`cyreneOnHyprland` is a Linux fork for Hyprland on x64 with OpenCode Go support.** See the [Linux / Hyprland guide](./docs/linux.md) for setup instructions. Linux packages append `-l` to the upstream version. For example, `1.3.7-l` appears as `1.3.7l` in the app.
 
 <div align="center">
 
