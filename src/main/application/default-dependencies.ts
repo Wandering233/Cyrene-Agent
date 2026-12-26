@@ -16,7 +16,7 @@ import { app, BrowserWindow, screen, session } from "electron";
 import http from "node:http";
 import * as fs from "fs";
 import * as path from "path";
-import { getAppUpdater } from "../updater/transactional-appimage-updater";
+import { confirmCurrentAppImageHealth, getAppUpdater } from "../updater/transactional-appimage-updater";
 
 import { getExternalContentPaths } from "../external-content-paths";
 import { migrateStagedExternalContent } from "../external-content-migration";
@@ -676,6 +676,7 @@ export async function createRuntimeDependencies(
         // 设置变更反应：窗口/托盘/截图热键/主动服务联动
         onGeneralSettingsChanged((before, after) =>
           handleGeneralSettingsChanged(before, after, {
+            hasCurrentDisclaimerConsent: shell.windowManager.hasCurrentDisclaimerConsent,
             windowManager: shell.windowManager,
             tray: shell.tray,
             screenshotService: services.screenshot,
@@ -834,7 +835,9 @@ export async function createRuntimeDependencies(
       },
 
       loadGeneralSettings,
+      hasCurrentDisclaimerConsent: shell.windowManager.hasCurrentDisclaimerConsent,
       applyGeneralSettings: (settings, services) => applyGeneralSettings(settings, {
+        hasCurrentDisclaimerConsent: shell.windowManager.hasCurrentDisclaimerConsent,
         windowManager: shell.windowManager,
         tray: shell.tray,
         screenshotService: services.screenshot,
@@ -923,6 +926,8 @@ export async function createRuntimeDependencies(
         shutdown,
         channels: core.channels,
         scheduler: core.scheduler,
+        confirmUpdateHealth: process.platform === "linux" && app.isPackaged && process.env.APPIMAGE && process.env.CYRENE_UPDATE_TOKEN
+          ? confirmCurrentAppImageHealth : undefined,
         pruneRemovedMcp: async () => {
           // 一次性清理已下架的内置 MCP（Firecrawl hosted 等）
           const removed = await pruneMcpServersByIds([...REMOVED_BUILTIN_MCP_IDS]);

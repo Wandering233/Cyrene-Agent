@@ -34,6 +34,14 @@ export const GEMINI_REGISTRY = defineVendor({
         { feature: "sampling", transport: "openai", note: "官方说明 temperature/top_p/top_k 应移除，传入会被忽略；未加采样白名单即不注入采样参数。" },
       ],
     },
+    {
+      model: "gemini-helium",
+      recommendedFor: ["chat"],
+      note: "支持五档思考，默认 high；关闭偏好回退到 minimal。",
+      unknownCapabilities: [
+        { feature: "sampling", transport: "openai", note: "官方说明 temperature/top_p/top_k 应移除，传入会被忽略；未加采样白名单即不注入采样参数。" },
+      ],
+    },
     // Neon 仅付费层可用，排在免费层可用的 Hydrogen 之后：新建档案默认取清单首项（mainModels[0]），
     // 不能让免费层 key 的新档案默认落到调用不了的型号。
     {
@@ -54,8 +62,8 @@ export const GEMINI_REGISTRY = defineVendor({
     },
     {
       model: "gemini-4-argon",
-      recommendedFor: ["chat"],
-      note: "2026-09-30 发布的旗舰推理模型（Stable）；固定型号名，无日期后缀。",
+      recommendedFor: [],
+      note: "官方已弃用；2026-12-15 起官方 API 请求自动转发至 gemini-4-carbon 并按 Carbon 费率计费；建议选择 Carbon；保留名称，不改写用户请求。",
       unknownCapabilities: [
         { feature: "sampling", transport: "openai", note: "官方文档未说明 temperature/top_p 取值约束；未加采样白名单即不注入采样参数。" },
       ],
@@ -121,6 +129,23 @@ export const GEMINI_REGISTRY = defineVendor({
   structuredOutputRules: [
     // 官方模型页列出 Structured outputs 为已支持；OpenAI 兼容层文档以 response_format（parse）示例说明。
     // 只覆盖已核实的完整型号名，其余 Gemini 型号仍走提示词 JSON 回退。
+    {
+      id: "gemini-helium-structured-output",
+      transport: "openai",
+      modelPattern: /^gemini-helium$/i,
+      tier: "A",
+      mode: "provider_json_schema",
+      verification: "official",
+      metadata: {
+        status: "supported",
+        evidence: {
+          kind: "official",
+          url: "https://aistudio.google.com/docs/models/gemini-helium",
+          checkedAt: "2026-12-22",
+          transports: ["openai"],
+        },
+      },
+    },
     {
       id: "gemini-4-neon-structured-output",
       transport: "openai",
@@ -295,6 +320,23 @@ export const GEMINI_REGISTRY = defineVendor({
       control: "effort",
       supportedEfforts: ["low", "medium", "high", "xhigh"],
       defaultEffort: "high",
+      requestStyle: "openai-effort",
+      supportsDisable: false,
+    } },
+    // Helium 支持 minimal，关闭偏好取最低档，避免回退到默认 high。
+    { modelPattern: /^gemini-helium$/i, modelInferencePattern: /^gemini-helium$/i, metadata: {
+      status: "supported",
+      evidence: {
+        kind: "official",
+        url: "https://aistudio.google.com/docs/openai#thinking",
+        checkedAt: "2026-12-22",
+        transports: ["openai"],
+      },
+    }, capability: {
+      control: "effort",
+      supportedEfforts: ["minimal", "low", "medium", "high", "xhigh"],
+      defaultEffort: "high",
+      lowEffortFallback: "minimal",
       requestStyle: "openai-effort",
       supportsDisable: false,
     } },
