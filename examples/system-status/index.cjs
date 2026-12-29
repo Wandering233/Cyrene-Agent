@@ -96,9 +96,10 @@ async function readWindowsMisc() {
   }
 }
 
-// mountinfo 的设备号可区分独立磁盘和同一文件系统的重复挂载（含 Btrfs 子卷）。
 async function linuxMounts() {
-  const mounts = new Map();
+  // Btrfs 的 / 和 /home 可能共用设备号。面板只显示一次容量，工具仍需按各自的挂载点查询。
+  const byDevice = new Map();
+  const targets = new Set(["/"]);
   try {
     const text = await fs.promises.readFile("/proc/self/mountinfo", "utf8");
     for (const line of text.split("\n")) {
@@ -108,10 +109,12 @@ async function linuxMounts() {
       const source = details.split(" ")[1];
       if (!device || !target || (target !== "/" && !source?.startsWith("/dev/"))) continue;
       const mount = target.replace(/\\([0-7]{3})/g, (_, code) => String.fromCharCode(parseInt(code, 8)));
-      if (!mounts.has(device) || mount === "/") mounts.set(device, mount);
+      targets.add(mount);
+      if (!byDevice.has(device) || mount === "/") byDevice.set(device, mount);
     }
   } catch { /* 受限环境可能没有 procfs，此时只查询根文件系统。 */ }
-  return ["/", ...[...mounts.values()].filter(mount => mount !== "/")];
+  const volumes = ["/", ...[...byDevice.values()].filter(mount => mount !== "/")];
+  return { volumes, targets };
 }
 
 async function linuxDiskUsage(drive) {
@@ -194,8 +197,8 @@ async function collectSnapshot() {
   else if (misc && Number.isFinite(misc.gpuEngine)) snapshot.gpuPercent = Math.round(Math.min(100, misc.gpuEngine));
 
   if (process.platform === "linux") {
-    const mounts = await linuxMounts();
-    const disks = await Promise.all(mounts.slice(0, 6).map(linuxDiskUsage));
+    const { volumes } = await linuxMounts();
+    const disks = await Promise.all(volumes.slice(0, 6).map(linuxDiskUsage));
     snapshot.disks = disks.filter(Boolean).map(({ drive, used, total }) => ({
       name: drive,
       usedGb: Math.round((used / 1024 ** 3) * 10) / 10,
@@ -253,7 +256,8 @@ async function collectStatus() {
 async function diskUsage(drive) {
   if (process.platform === "linux") {
     const target = drive || "/";
-    return (await linuxMounts()).includes(target) ? linuxDiskUsage(target) : null;
+    const { targets } = await linuxMounts();
+    return targets.has(target) ? linuxDiskUsage(target) : null;
   }
   if (process.platform !== "win32") return null;
   const letter = drive ? drive.toUpperCase() : "C";

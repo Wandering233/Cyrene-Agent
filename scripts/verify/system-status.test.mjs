@@ -24,7 +24,7 @@ test("Linux 快照和查询工具读取真实根文件系统", { skip: process.p
   assert.match(await disk.execute({}), /磁盘 \/: 已用/);
 });
 
-test("Linux 挂载点去重并隔离已卸载设备，工具只接受列出的挂载点", { skip: process.platform !== "linux" }, async t => {
+test("Linux 面板按设备去重，磁盘工具仍可查询同一设备的其他挂载点", { skip: process.platform !== "linux" }, async t => {
   const { snapshot, disk } = register();
   const read = fs.promises.readFile.bind(fs.promises);
   t.mock.method(fs.promises, "readFile", (name, ...args) => name === "/proc/self/mountinfo" ? [
@@ -41,9 +41,15 @@ test("Linux 挂载点去重并隔离已卸载设备，工具只接受列出的�
   const { disks } = await snapshot();
   assert.deepEqual(disks.map(d => d.name), ["/", "/mnt/archive disk"]);
   assert.equal(disks[0].usedGb, 75);
+  assert.match(await disk.execute({ drive: "/home" }), /磁盘 \/home: 已用/);
+  assert.equal(statfs.mock.calls.at(-1).arguments[0], "/home");
   assert.match(await disk.execute({ drive: "/mnt/archive disk" }), /剩余 20\.0 GB/);
-  assert.match(await disk.execute({ drive: "/not-a-volume" }), /无法读取/);
-  assert.ok(statfs.mock.calls.every(call => call.arguments[0] !== "/not-a-volume"));
+  assert.match(await disk.execute({ drive: "/gone" }), /无法读取/);
+  const calls = statfs.mock.callCount();
+  for (const drive of ["/home/subdir", "/tmp", "/not-a-volume"]) {
+    assert.match(await disk.execute({ drive }), /无法读取/);
+  }
+  assert.equal(statfs.mock.callCount(), calls);
 });
 
 test("无磁盘数据时不显示虚构盘符，挂载点按文本显示", async () => {
